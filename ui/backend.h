@@ -98,12 +98,11 @@ public:
     Q_INVOKABLE void loadMore();
     // Whether the list probably goes on below what has been loaded.
     Q_INVOKABLE bool more() const { return !m_end && m_folder != -3 && m_query.isEmpty() && m_messages.rowCount() >= 100; }
-    Q_INVOKABLE void openMessage(double id);
-    Q_INVOKABLE void saveFile(double id, int index);
     Q_INVOKABLE void removeAccount(double id);
     Q_INVOKABLE void retry();
-    Q_INVOKABLE void allowImages(bool allow) { m_scheme->remoteImages = allow; }
+    // Each message view has its own page and its own say on images.
     Q_INVOKABLE void attachProfile(QObject *profile);
+    Q_INVOKABLE void fillPage(QObject *profile, const QString &html, bool images);
     Q_INVOKABLE QString when(double secs, bool full = false) const;
     // A coming time, said the short way: "8:00 am", "tomorrow, 8:00 am", "Monday, 8:00 am".
     Q_INVOKABLE QString soon(double secs) const;
@@ -120,9 +119,6 @@ signals:
     void connectedChanged();
     void viewChanged();
     void loadedChanged();
-    void messageLoaded(const QJsonObject &message);
-    void messageFailed(double id, const QString &error);
-    void fileSaved(const QString &path, const QString &error);
     void openRequested(double id);
     void settingsChanged();
     void sent(double draft);
@@ -145,12 +141,10 @@ private:
     qint64 m_next = 1;
     MessageModel m_messages;
     QJsonArray m_accounts, m_folders;
-    qint64 m_folder = -1, m_opening = -1;
+    qint64 m_folder = -1;
     int m_view = 0;
     QString m_query, m_filterName;
     QJsonObject m_counts, m_settings;
     int m_badge = -1;
     bool m_ready = false, m_loaded = false, m_loadingMore = false, m_end = false, m_started = false, m_updated = false;
-    MailScheme *m_scheme;
-    MailFilter *m_filter;
 };

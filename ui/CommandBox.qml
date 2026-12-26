@@ -18,7 +18,7 @@ QQC2.Popup {
     function start(list, text) { entries = list; prompt = text; box.clear(); open(); box.forceActiveFocus(); menu.currentIndex = 0 }
     function showCommands() {
         const all = host.commands.map(c => ({name: c.name, keys: c.keys.join("  "), run: c.run}))
-        for (const f of Mail.folders) all.push({name: qsTr("Go to %1").arg(where(f)), keys: "", run: () => host.goTo(f.id)})
+        if (host.goTo) for (const f of Mail.folders) all.push({name: qsTr("Go to %1").arg(where(f)), keys: "", run: () => host.goTo(f.id)})
         start(all, qsTr("What do you want to do?"))
     }
     function where(f) { return Mail.accounts.length > 1 ? f.name + "  " + (Mail.accounts.find(a => a.id === f.account)?.email ?? "") : f.name }
@@ -28,7 +28,7 @@ QQC2.Popup {
         if (convs.length === 0 || host.inOutbox) return
         const owners = convs.map(c => host.accountFor(c))
         if (owners.some(o => o !== owners[0])) { host.say(qsTr("These are from different accounts. Move one account's mail at a time.")); return }
-        start(Mail.folders.filter(f => f.account === owners[0] && f.id !== Mail.folder && !(Mail.folder === -1 && Mail.query === "" && f.role === "inbox")
+        start(Mail.folders.filter(f => f.account === owners[0] && f.id !== host.view && !(host.view === -1 && f.role === "inbox")
                                    && !["starred", "important", "all", "drafts", "sent"].includes(f.role))
             .map(f => ({name: f.name, keys: "", run: () => host.act("move", f.id, convs)})), qsTr("Move to which folder?"))
     }

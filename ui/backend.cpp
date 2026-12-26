@@ -142,8 +142,6 @@ void MailFilter::interceptRequest(QWebEngineUrlRequestInfo &info) {
 
 Backend::Backend(QObject *parent) : QObject(parent) {
     qmlRegisterType<Editor>("Lorikeet", 1, 0, "Editor");
-    m_scheme = new MailScheme(this);
-    m_filter = new MailFilter(m_scheme, this);
     connect(&m_socket, &QLocalSocket::connected, this, [this] {
         emit connectedChanged();
         request({{"cmd", "state"}}, [this](const QJsonValue &v, const QString &) {
@@ -362,23 +360,6 @@ void Backend::loadMore() {
     });
 }
 
-void Backend::openMessage(double id) {
-    m_opening = qint64(id);
-    request({{"cmd", "message"}, {"message", id}}, [this, id](const QJsonValue &v, const QString &err) {
-        if (m_opening != qint64(id)) return; // the reader has moved on
-        if (!err.isEmpty()) {
-            emit messageFailed(id, err);
-            return;
-        }
-        m_scheme->html = v["html"].toString().toUtf8();
-        m_scheme->remoteImages = m_settings["alwaysImages"].toBool();
-        emit messageLoaded(v.toObject());
-    });
-}
-void Backend::saveFile(double id, int index) {
-    request({{"cmd", "save"}, {"message", id}, {"index", index}},
-            [this](const QJsonValue &v, const QString &err) { emit fileSaved(v["path"].toString(), err); });
-}
 void Backend::removeAccount(double id) {
     request({{"cmd", "remove_account"}, {"account", id}}, [](const QJsonValue &, const QString &) {});
 }
@@ -390,8 +371,15 @@ void Backend::retry() {
 
 void Backend::attachProfile(QObject *o) {
     if (auto *p = qobject_cast<QQuickWebEngineProfile *>(o)) {
-        p->installUrlSchemeHandler("lorikeet", m_scheme);
-        p->setUrlRequestInterceptor(m_filter);
+        auto *scheme = new MailScheme(p);
+        p->installUrlSchemeHandler("lorikeet", scheme);
+        p->setUrlRequestInterceptor(new MailFilter(scheme, p));
+    }
+}
+void Backend::fillPage(QObject *profile, const QString &html, bool images) {
+    if (auto *scheme = profile->findChild<MailScheme *>()) {
+        scheme->html = html.toUtf8();
+        scheme->remoteImages = images;
     }
 }
 QString Backend::when(double secs, bool full) const {

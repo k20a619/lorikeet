@@ -16,6 +16,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QStyleHints>
 #include <QTest>
 #include <QWebEngineUrlScheme>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
@@ -56,10 +57,10 @@ int main(int argc, char **argv) {
     win->requestActivate();
     QTest::qWait(1500); // let the web view warm up
 
-    QJsonObject open;
-    QObject::connect(&mail, &Backend::messageLoaded, [&](const QJsonObject &m) { open = m; });
+    auto *reader = win->findChild<QObject *>("reader");
+    const auto subject = [](QObject *r) { return r->property("mail").value<QJSValue>().property("subject").toString(); };
     QTest::keyClick(win, Qt::Key_J);
-    need(QTest::qWaitFor([&] { return open["subject"] == "Your order has shipped"; }, 3000), "J opens the first message");
+    need(QTest::qWaitFor([&] { return subject(reader) == "Your order has shipped"; }, 3000), "J opens the first message");
     QTest::qWait(2500);
     shot("html-blocked");
     printf("BLOCKED\n");
@@ -70,11 +71,10 @@ int main(int argc, char **argv) {
 
     t.restart();
     QTest::keyClick(win, Qt::Key_J);
-    need(QTest::qWaitFor([&] { return open["subject"] == "Re: Weekend plans"; }, 3000), "J moves to the next conversation");
+    need(QTest::qWaitFor([&] { return subject(reader) == "Re: Weekend plans"; }, 3000), "J moves to the next conversation");
     const auto next = t.elapsed();
     need(mail.messages()->at(1)["count"].toInt() == 3, "three messages form one conversation");
     QTest::keyClick(win, Qt::Key_M);
-    auto *reader = win->findChild<QObject *>("reader");
     QTest::qWaitFor([&] { return !reader->property("summary").toString().isEmpty(); }, 20000);
     printf("local AI summary: %s\n", reader->property("summary").toString().isEmpty() ? "not available" : "shown");
     QTest::qWait(300);
@@ -83,7 +83,7 @@ int main(int argc, char **argv) {
     const auto before = mail.messages()->rowCount();
     QTest::keyClick(win, Qt::Key_E);
     need(mail.messages()->rowCount() == before - 1, "E archives at once");
-    need(QTest::qWaitFor([&] { return open["subject"] == "Lunch on Friday?"; }, 3000), "and opens the next one");
+    need(QTest::qWaitFor([&] { return subject(reader) == "Lunch on Friday?"; }, 3000), "and opens the next one");
     QTest::qWait(300);
     shot("archived");
     need(mail.messages()->at(1)["subject"].toString() == "Lunch on Friday?", "it stays archived");
@@ -452,7 +452,7 @@ int main(int argc, char **argv) {
     need(QTest::qWaitFor([&] { return mail.query().isEmpty() && mail.messages()->rowCount() == 100; }, 3000), "Escape returns to the inbox");
 
     auto conversation = [&](int i) { return mail.messages()->at(i)["conv"].toDouble(); };
-    auto openAt = [&](int i) { QMetaObject::invokeMethod(win, "openAt", Q_ARG(QVariant, i), Q_ARG(QVariant, false)); QTest::qWait(300); };
+    auto openAt = [&](int i) { need(QMetaObject::invokeMethod(win, "openAt", Q_ARG(QVariant, i), Q_ARG(QVariant, false), Q_ARG(QVariant, false)), "openAt runs"); QTest::qWait(300); };
     openAt(0);
     const auto one = conversation(0), two = conversation(1), three = conversation(2);
     QTest::keyClick(win, Qt::Key_E);
@@ -480,6 +480,116 @@ int main(int argc, char **argv) {
     mail.showFolder(-1);
     need(QTest::qWaitFor([&] { return mail.loaded(); }, 3000), "back to the inbox");
     QTest::qWait(200);
+
+    // A double click opens the conversation in a window of its own.
+    auto apart = [&] {
+        QList<QQuickWindow *> out;
+        for (auto *w : QGuiApplication::allWindows())
+            if (w->objectName() == "message" && w->isVisible()) out << qobject_cast<QQuickWindow *>(w);
+        return out;
+    };
+    auto *inbox = win->findChild<QQuickItem *>("messageList");
+    auto doubleClick = [&](int row) {
+        QQuickItem *item = nullptr;
+        QMetaObject::invokeMethod(inbox, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, row));
+        need(item, "a row to double-click");
+        const auto at = item->mapToScene(QPointF(60, item->height() / 2)).toPoint();
+        QTest::qWait(600); // well clear of any click before
+        QTest::mouseDClick(win, Qt::LeftButton, {}, at);
+        QTest::qWait(400);
+    };
+    auto pageOf = [&](QQuickWindow *w) { return w->findChild<QObject *>("messageReader"); };
+    auto rowNamed = [&](const char *what) {
+        for (int i = 0; i < mail.messages()->rowCount(); ++i) if (mail.messages()->at(i)["subject"] == what) return i;
+        need(false, what);
+        return -1;
+    };
+    const int shop = rowNamed("Your order has shipped"), plans = rowNamed("Re: Weekend plans");
+    doubleClick(plans);
+    need(apart().size() == 1, "a double click opens one window");
+    auto *early = apart()[0];
+    need(QTest::qWaitFor([&] { return subject(pageOf(early)) == "Re: Weekend plans"; }, 3000) && early->title() == "Re: Weekend plans", "with that message");
+    front();
+    doubleClick(plans);
+    need(apart().size() == 1, "and not a second one for the same message");
+    front();
+    doubleClick(shop);
+    need(apart().size() == 2, "another message gets its own window");
+    auto *late = apart()[0] == early ? apart()[1] : apart()[0];
+    need(QTest::qWaitFor([&] { return subject(pageOf(late)) == "Your order has shipped"; }, 3000), "with its own text");
+    need(subject(pageOf(early)) == "Re: Weekend plans", "and the first one keeps its own");
+    QTest::qWait(2000);
+    late->grabWindow().save(qEnvironmentVariable("LORIKEET_SHOTS") + "/own-window-html.png");
+    early->grabWindow().save(qEnvironmentVariable("LORIKEET_SHOTS") + "/own-window.png");
+    late->requestActivate();
+    QTest::qWait(200);
+    QTest::keyClick(late, Qt::Key_I);
+    QTest::qWait(300);
+    need(pageOf(late)->property("imagesShown").toBool() && !reader->property("imagesShown").toBool(), "images are allowed in that window only");
+    QTest::keyClick(late, Qt::Key_S);
+    need(QTest::qWaitFor([&] { return pageOf(late)->property("starred").toBool(); }, 3000), "S stars it there");
+    QTest::keyClick(late, Qt::Key_S);
+    need(QTest::qWaitFor([&] { return !pageOf(late)->property("starred").toBool(); }, 3000), "and takes the star away");
+    QTest::keyClick(late, Qt::Key_Escape);
+    need(QTest::qWaitFor([&] { return apart().size() == 1; }, 3000), "Esc closes it");
+    // The main window may be somewhere else by the time it's used.
+    mail.showFolder(-3);
+    need(QTest::qWaitFor([&] { return mail.loaded(); }, 3000), "drafts are shown meanwhile");
+    early->requestActivate();
+    QTest::qWait(200);
+    QTest::keyClick(early, Qt::Key_R);
+    need(QTest::qWaitFor([&] { return composer(); }, 3000), "R replies from there");
+    need(composer()->property("quote").toString().contains("> "), "to that message");
+    QMetaObject::invokeMethod(composer(), "discard");
+    need(QTest::qWaitFor([&] { return !composer(); }, 3000), "the reply closes again");
+    early->requestActivate();
+    QTest::qWait(300);
+    QTest::keyClick(early, Qt::Key_Delete);
+    need(QTest::qWaitFor([&] { return apart().isEmpty(); }, 3000), "Del deletes it and closes the window");
+    mail.showFolder(-1);
+    need(QTest::qWaitFor([&] { return mail.loaded(); }, 3000), "the inbox once more");
+    auto listed = [&](const char *what) {
+        for (const auto &m : mail.messages()->rows()) if (m["subject"] == what) return true;
+        return false;
+    };
+    need(QTest::qWaitFor([&] { return !listed("Re: Weekend plans"); }, 3000), "it is gone from the inbox");
+    front();
+    QTest::keyClick(win, Qt::Key_Z);
+    need(QTest::qWaitFor([&] { return listed("Re: Weekend plans"); }, 3000), "and Z in the main window brings it back");
+    // With only unread mail listed, reading a message takes it off the list. That waits for the second click.
+    const auto unreadRow = mail.messages()->at(rowNamed("Re: Weekend plans"))["conv"].toDouble();
+    mail.call("act", {{"action", "unread"}, {"convs", QJsonArray{unreadRow}}, {"folder", -1}});
+    mail.setFilter("unread");
+    need(QTest::qWaitFor([&] { return mail.loaded() && listed("Re: Weekend plans"); }, 3000), "an unread message");
+    QTest::qWait(300);
+    {
+        QQuickItem *item = nullptr;
+        QMetaObject::invokeMethod(inbox, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, rowNamed("Re: Weekend plans")));
+        need(item, "its row");
+        QTest::mouseClick(win, Qt::LeftButton, {}, item->mapToScene(QPointF(60, item->height() / 2)).toPoint());
+        QTest::qWait(QGuiApplication::styleHints()->mouseDoubleClickInterval() - 150);
+        need(listed("Re: Weekend plans"), "one click leaves it there for the second");
+        need(QTest::qWaitFor([&] { return !listed("Re: Weekend plans"); }, 3000), "and without one it's read");
+    }
+    mail.call("act", {{"action", "unread"}, {"convs", QJsonArray{unreadRow}}, {"folder", -1}});
+    need(QTest::qWaitFor([&] { return listed("Re: Weekend plans"); }, 3000), "unread again");
+    QTest::qWait(300);
+    doubleClick(rowNamed("Re: Weekend plans"));
+    need(apart().size() == 1 && QTest::qWaitFor([&] { return subject(pageOf(apart()[0])) == "Re: Weekend plans"; }, 3000), "opens the one that was clicked");
+    apart()[0]->close();
+    mail.setFilter("");
+    need(QTest::qWaitFor([&] { return mail.loaded() && listed("Your order has shipped"); }, 3000), "all mail again");
+    front();
+    openAt(rowNamed("Your order has shipped"));
+    for (int i = 0; i < 5; ++i) { // the web view goes away with its window
+        QTest::keyClick(win, Qt::Key_O);
+        need(QTest::qWaitFor([&] { return apart().size() == 1; }, 3000), "O opens the message in its own window");
+        QTest::qWait(900);
+        apart()[0]->close();
+        QTest::qWait(500);
+        front();
+    }
+    openAt(0);
 
     auto *bar = win->findChild<QQuickItem *>("selectionBar");
     auto *messageList = win->findChild<QQuickItem *>("messageList");

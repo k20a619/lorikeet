@@ -38,6 +38,7 @@ The files are also on the [releases page](https://github.com/k20a619/lorikeet/re
 - Push mail with desktop notifications, even while the window is closed
 - One inbox for all accounts, with conversations and filters for people, newsletters, unread and starred mail
 - Full-text search
+- Double-click a message to open it in its own window
 - A limit per account on how much mail stays on the PC, with or without attachments
 - Archive, delete, move, star and snooze, with undo. Changes made offline are sent later.
 - Formatting, inline pictures, templates, signatures, undo send, send later and no-reply reminders

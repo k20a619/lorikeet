@@ -2,6 +2,7 @@
   <qresource prefix="/">
     <file>Main.qml</file>
     <file>Reader.qml</file>
+    <file>MessageWindow.qml</file>
     <file>HtmlView.qml</file>
     <file>SignIn.qml</file>
     <file>Compose.qml</file>

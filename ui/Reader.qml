@@ -55,7 +55,31 @@ Rectangle {
     function load(id) {
         wanted = id
         error = ""
-        Mail.openMessage(id)
+        Mail.call("message", {message: id}, (message, e) => {
+            if (id !== root.wanted) return // the reader has moved on
+            if (e) { root.mail = null; root.error = e } else root.present(message)
+        })
+    }
+    function present(message) {
+        if (conv < 0) { conv = message.conv; fetchParts() }
+        imagesShown = Mail.settings.alwaysImages ?? false
+        notice = ""
+        mail = message
+        if (isHtml) {
+            web.active = true
+            draw()
+        } else {
+            body.contentItem.contentY = 0
+        }
+    }
+    function draw() { web.item?.show(mail.html, imagesShown) }
+    function saveFile(index) {
+        notice = qsTr("Saving…")
+        savedPath = ""
+        Mail.call("save", {message: mail.id, index: index}, (r, e) => {
+            root.savedPath = e ? "" : r.path
+            root.notice = e || qsTr("Saved to %1").arg(r.path)
+        })
     }
     function fetchParts() {
         const c = conv
@@ -106,30 +130,12 @@ Rectangle {
     function showImages() {
         if (!hasRemote || imagesShown) return
         imagesShown = true
-        Mail.allowImages(true)
-        web.item?.show()
+        draw()
     }
 
     Connections {
         target: Mail
         function onFoldersChanged() { root.fetchParts() }
-        function onMessageLoaded(message) {
-            if (root.conv < 0) { root.conv = message.conv; root.fetchParts() }
-            root.imagesShown = Mail.settings.alwaysImages ?? false
-            root.notice = ""
-            root.mail = message
-            if (root.isHtml) {
-                web.active = true
-                web.item?.show()
-            } else {
-                body.contentItem.contentY = 0
-            }
-        }
-        function onMessageFailed(id, error) { root.mail = null; root.error = error; }
-        function onFileSaved(path, error) {
-            root.savedPath = path
-            root.notice = error || qsTr("Saved to %1").arg(path)
-        }
     }
 
     Kirigami.PlaceholderMessage {
@@ -319,7 +325,7 @@ Rectangle {
                         required property var modelData
                         icon.name: "mail-attachment"
                         text: modelData.name + "  " + Mail.size(modelData.size)
-                        onClicked: { root.notice = qsTr("Saving…"); root.savedPath = ""; Mail.saveFile(root.mail.id, modelData.index) }
+                        onClicked: root.saveFile(modelData.index)
                         QQC2.ToolTip.visible: hovered
                         QQC2.ToolTip.text: qsTr("Save to Downloads")
                     }
@@ -399,7 +405,7 @@ Rectangle {
             visible: root.isHtml
             active: false
             source: "HtmlView.qml"
-            onLoaded: if (root.isHtml) item.show()
+            onLoaded: if (root.isHtml) root.draw()
         }
     }
     // The web view takes a moment to start, so it is warmed up once the window is on screen.

@@ -4,7 +4,7 @@ import QtWebEngine
 WebEngineView {
     id: view
     property int turn: 0
-    function show() { turn += 1; url = "lorikeet:message-" + turn }
+    function show(html, images) { Mail.fillPage(profile, html, images); turn += 1; url = "lorikeet:message-" + turn }
 
     zoomFactor: (Mail.settings.textSize ?? 100) / 100
     backgroundColor: "white"

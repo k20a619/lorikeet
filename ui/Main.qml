@@ -90,9 +90,10 @@ QQC2.ApplicationWindow {
     readonly property int pickedCount: Object.keys(picked).length
     readonly property bool inOutbox: Mail.folder === -3 && Mail.query === ""
     readonly property var viewFolder: Mail.folders.find(f => f.id === Mail.folder)
+    readonly property var view: Mail.query !== "" ? null : Mail.folder // null for a search
 
     // "moved" means the window chose this message, after the one before it was dealt with.
-    function openAt(row, moved) {
+    function openAt(row, moved, clicked) {
         if (row < 0 || row >= list.count) return
         list.currentIndex = row
         const mail = Mail.messages.at(row)
@@ -103,7 +104,9 @@ QQC2.ApplicationWindow {
         if (moved && wait === 0) wait = 2
         if (mail.seen || wait < 0) return
         readLater.conv = mail.conv
-        if (wait === 0) readLater.mark(); else { readLater.interval = wait * 1000; readLater.start() }
+        // Marking can take the message off the list, so that waits until a double click is over.
+        const pause = Math.max(wait * 1000, clicked ? Application.styleHints.mouseDoubleClickInterval : 0)
+        if (pause === 0) readLater.mark(); else { readLater.interval = pause; readLater.start() }
     }
     Timer {
         id: readLater
@@ -169,21 +172,25 @@ QQC2.ApplicationWindow {
             if (list.count > 0 && row >= 0) openAt(Math.min(row - above, list.count - 1), true); else reader.clear()
         }
     }
-    function act(action, dest, convs) {
+    // "from" is the folder of a message in its own window, whatever the list shows now.
+    function act(action, dest, convs, from) {
         convs = convs ?? targets()
         if (convs.length === 0) return
-        if (inOutbox) {
+        if (inOutbox && from === undefined) {
             if (action === "trash") dropDrafts(convs)
             return
         }
         const words = {archive: qsTr("archived"), trash: qsTr("moved to Trash"), spam: qsTr("marked as spam"), inbox: qsTr("moved to Inbox"), move: qsTr("moved")}
         const moves = action in words
-        const folder = Mail.folder
+        const folder = from ?? view ?? -1
         if (moves) leave(convs); else unpick(convs)
-        Mail.call("act", {action: action, convs: convs, folder: Mail.query !== "" ? -1 : folder, dest: dest ?? null}, (r, error) => {
+        Mail.call("act", {action: action, convs: convs, folder: folder, dest: dest ?? null}, (r, error) => {
             if (error) { toast.show(error); Mail.reloadNow(); return }
             if (moves) toast.show(count(convs, words[action]), () => Mail.call("undo", {batch: r.batch}, (r, e) => { if (e) toast.show(e) }))
-            else if (convs.includes(reader.conv)) reader.fetchParts()
+            else {
+                if (convs.includes(reader.conv)) reader.fetchParts()
+                for (const w of messageWindows) if (convs.includes(w.conv)) w.refresh()
+            }
         })
     }
     function dropDrafts(convs) {
@@ -201,11 +208,11 @@ QQC2.ApplicationWindow {
         convs = convs ?? targets()
         if (convs.length > 0) act(convs.every(c => stateOf(c)[field]) ? off : on, null, convs)
     }
-    function askUnsubscribe() {
-        const mail = reader.mail
+    function askUnsubscribe(from = reader, questions = folderMenu) {
+        const mail = from.mail
         if (!mail?.canUnsubscribe) return
-        folderMenu.ask(qsTr("Unsubscribe from %1?").arg(mail.fromName || mail.fromAddr), qsTr("Lorikeet asks the sender to stop sending you this newsletter."),
-                       qsTr("Unsubscribe"), () => reader.unsubscribe(), "news-unsubscribe")
+        questions.ask(qsTr("Unsubscribe from %1?").arg(mail.fromName || mail.fromAddr), qsTr("Lorikeet asks the sender to stop sending you this newsletter."),
+                       qsTr("Unsubscribe"), () => from.unsubscribe(), "news-unsubscribe")
     }
     function say(text) { toast.show(text) }
     // ---- folders
@@ -247,9 +254,9 @@ QQC2.ApplicationWindow {
     }
     function askRemoval(account) { removal.account = account; removal.open() }
 
-    function snooze(until, convs) {
+    function snooze(until, convs, apart) {
         convs = convs ?? targets()
-        if (convs.length === 0 || inOutbox) return
+        if (convs.length === 0 || (inOutbox && !apart)) return
         if (until > 0) leave(convs); else unpick(convs)
         Mail.call("snooze", {convs: convs, until: until}, () => toast.show(until > 0 ? qsTr("Snoozed until %1").arg(Mail.soon(until)) : qsTr("Back in the inbox"),
             until > 0 ? () => Mail.call("snooze", {convs: convs, until: 0}) : null))
@@ -266,6 +273,24 @@ QQC2.ApplicationWindow {
         out.push([qsTr("In a week"), at(7, 8)])
         return out
     }
+
+    // ---- conversations in windows of their own
+    Component { id: messageWindow; MessageWindow {} }
+    property var messageWindows: [] // held for as long as they are open, like the composers below
+    function popOut(mail) {
+        if (!mail || inOutbox) return
+        const open = messageWindows.find(w => w.conv === mail.conv)
+        if (open) { open.show(); open.raise(); open.requestActivate(); return }
+        const w = messageWindow.createObject(null, {host: window, view: view, role: viewFolder?.role ?? ""})
+        messageWindows = messageWindows.concat([w])
+        w.finished.connect(() => { messageWindows = messageWindows.filter(m => m !== w) })
+        w.load(mail)
+    }
+    function popOutOpen() {
+        if (reader.mail) popOut({conv: reader.conv, id: reader.mail.id, seen: true})
+        else if (list.currentIndex >= 0) popOut(Mail.messages.at(list.currentIndex))
+    }
+    function ownerOf(mail) { return accounts.length > 1 && mail ? accounts.find(a => a.id === mail.account)?.email ?? "" : "" }
 
     // ---- writing
     Component { id: composeWindow; Compose { onSendQueued: (draft, due) => window.queued(draft, due); onDiscarded: draft => window.dropDrafts([-draft]); onStored: draft => toast.show(qsTr("Saved in Drafts and outbox"), null, {text: qsTr("Open"), run: () => window.reopen(draft)}) } }
@@ -288,8 +313,7 @@ QQC2.ApplicationWindow {
         w.load(draft ?? {}, source, mode)
         return w
     }
-    function reply(mode) {
-        const id = reader.mail?.id
+    function reply(mode, id = reader.mail?.id) {
         if (!id) return
         Mail.call("reply", {message: id, mode: mode}, (r, error) => {
             if (error) toast.show(error); else compose(r.draft, r.draftId, id, mode)
@@ -332,6 +356,7 @@ QQC2.ApplicationWindow {
         {name: qsTr("Reply"), keys: ["R"], run: () => reply("reply")},
         {name: qsTr("Reply to all"), keys: ["A"], run: () => reply("all")},
         {name: qsTr("Forward"), keys: ["F"], run: () => reply("forward")},
+        {name: qsTr("Open in new window"), keys: ["O"], run: () => popOutOpen()},
         {name: qsTr("Archive"), keys: ["E"], run: () => act("archive")},
         {name: qsTr("Delete"), keys: ["#", "Del"], run: () => act("trash")},
         {name: qsTr("Snooze"), keys: ["H"], run: () => commandBox.showTimes()},
@@ -836,12 +861,14 @@ QQC2.ApplicationWindow {
                         readonly property real quiet: highlighted ? 0.85 : 0.7
                         highlighted: ListView.isCurrentItem || !!window.picked[mail.conv]
                         outlined: (ListView.isCurrentItem && list.activeFocus) || (rowMenu.visible && rowMenu.mail.conv === mail.conv)
-                        onClicked: {
+                        onClicked: choose()
+                        onDoubleClicked: if (keys.modifiers & (Qt.ShiftModifier | Qt.ControlModifier)) choose(); else window.popOut(mail)
+                        function choose() {
                             list.forceActiveFocus()
                             if (keys.modifiers & Qt.ShiftModifier) window.pickTo(index)
                             else if (keys.modifiers & Qt.ControlModifier) window.pick(index)
                             else if (window.inOutbox) window.openDraft(index)
-                            else window.openAt(index)
+                            else window.openAt(index, false, true)
                         }
                         TapHandler { acceptedButtons: Qt.RightButton; onTapped: point => rowMenu.show(row.mail, row, point.position) }
                         TapHandler { id: keys; property int modifiers: 0; acceptedButtons: Qt.LeftButton; gesturePolicy: TapHandler.DragThreshold; onPressedChanged: if (pressed) modifiers = point.modifiers }
@@ -922,7 +949,7 @@ QQC2.ApplicationWindow {
             starred: window.openRow ? window.openRow.flagged : parts.some(m => m.flagged)
             seen: window.openRow ? window.openRow.seen : parts.every(m => m.seen)
             inTrash: ["trash", "spam"].includes(window.viewFolder?.role)
-            account: window.accounts.length > 1 && mail ? window.accounts.find(a => a.id === mail.account)?.email ?? "" : ""
+            account: window.ownerOf(mail)
             QQC2.SplitView.fillWidth: true
             QQC2.SplitView.minimumWidth: 320
         }
@@ -969,6 +996,7 @@ QQC2.ApplicationWindow {
             popup(item, at.x, at.y)
         }
         Entry { visible: window.inOutbox; icon.name: "document-edit"; text: qsTr("Open"); onTriggered: window.openDraft(Mail.messages.indexOf(rowMenu.mail.conv)) }
+        Entry { visible: !window.inOutbox; icon.name: "window-new"; text: qsTr("Open in new window"); onTriggered: window.popOut(rowMenu.mail) }
         Entry { visible: !window.inOutbox; icon.name: rowMenu.mail.seen ? "mail-mark-unread" : "mail-mark-read"; text: rowMenu.mail.seen ? qsTr("Mark as unread") : qsTr("Mark as read"); onTriggered: window.act(rowMenu.mail.seen ? "unread" : "read", null, rowMenu.convs) }
         Entry { visible: !window.inOutbox; icon.name: "starred-symbolic"; text: rowMenu.mail.flagged ? qsTr("Remove star") : qsTr("Star"); onTriggered: window.act(rowMenu.mail.flagged ? "unstar" : "star", null, rowMenu.convs) }
         Entry { visible: !window.inOutbox && !["archive", "all"].includes(rowMenu.role); icon.name: "archive-insert"; text: qsTr("Archive"); onTriggered: window.act("archive", null, rowMenu.convs) }
