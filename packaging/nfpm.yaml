@@ -1,0 +1,82 @@
+name: lorikeet
+arch: ${ARCH}
+version: ${VERSION}
+release: "1"
+maintainer: Daniel Rodriguez <75518815+k20a619@users.noreply.github.com>
+description: Fast email client for KDE Plasma that keeps mail on your PC
+homepage: https://github.com/k20a619/lorikeet
+license: MIT
+section: mail
+
+archlinux:
+  packager: Daniel Rodriguez <75518815+k20a619@users.noreply.github.com>
+
+contents:
+  - src: ${STAGE}/lorikeet
+    dst: /usr/lib/lorikeet/lorikeet
+    expand: true
+  - src: ${STAGE}/lorikeet-engine
+    dst: /usr/lib/lorikeet/lorikeet-engine
+    expand: true
+  - src: /usr/lib/lorikeet/lorikeet
+    dst: /usr/bin/lorikeet
+    type: symlink
+  - src: ${STAGE}/lorikeet.desktop
+    dst: /usr/share/applications/lorikeet.desktop
+    expand: true
+  - src: ${STAGE}/lorikeet.service
+    dst: /usr/lib/systemd/user/lorikeet.service
+    expand: true
+  # Starts the engine at login for every user, without a separate "enable" step.
+  - src: ../lorikeet.service
+    dst: /usr/lib/systemd/user/graphical-session.target.wants/lorikeet.service
+    type: symlink
+  - src: packaging/lorikeet.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/lorikeet.svg
+  - src: LICENSE
+    dst: /usr/share/licenses/lorikeet/LICENSE
+    packager: archlinux
+  - src: LICENSE
+    dst: /usr/share/licenses/lorikeet/LICENSE
+    packager: rpm
+  - src: LICENSE
+    dst: /usr/share/doc/lorikeet/copyright
+    packager: deb
+
+overrides:
+  archlinux:
+    depends:
+      - ca-certificates
+      - kirigami
+      - qqc2-desktop-style
+      - qt6-base
+      - qt6-declarative
+      - qt6-svg
+      - qt6-webengine
+      - xdg-user-dirs
+  deb:
+    depends:
+      - ca-certificates
+      - libc6 (>= ${GLIBC})
+      - libqt6dbus6
+      - libqt6quickcontrols2-6
+      - libqt6webenginequick6
+      - qml6-module-org-kde-desktop
+      - qml6-module-org-kde-kirigami
+      - qml6-module-qtcore
+      - qml6-module-qtquick-controls
+      - qml6-module-qtquick-dialogs
+      - qml6-module-qtquick-layouts
+      - qml6-module-qtwebengine
+      - qt6-svg-plugins
+      - xdg-user-dirs
+  rpm:
+    depends:
+      - ca-certificates
+      - kf6-kirigami
+      - kf6-qqc2-desktop-style
+      - qt6-qtbase-gui
+      - qt6-qtdeclarative
+      - qt6-qtsvg
+      - qt6-qtwebengine
+      - xdg-user-dirs

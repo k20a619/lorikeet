@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>Lorikeet: a rainbow lorikeet in profile</title>
+  <!-- No clip paths: Qt ignores them, so the body follows the rounded corner itself. -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#fbe9c6"/>
+  <path d="M24.400 231.600Q27 184 44 140H164Q188 188 181 248H64A56 56 0 0 1 24.400 231.600Z" fill="#2f9e4f"/>
+  <path d="M91 248Q85 188 112 160H168Q190 196 183 248Z" fill="#f26a21"/>
+  <path d="M40 128Q34 150 32 168 74 198 128 188 168 180 176 150V120H40Z" fill="#c5d92d"/>
+  <circle cx="108" cy="106" r="72" fill="#2a4fb8"/>
+  <path d="M168 66Q226 74 220 142 218 152 210 144 196 126 170 134 184 100 168 66Z" fill="#e23b26"/>
+  <circle cx="130" cy="94" r="15" fill="#e23b26"/><circle cx="130" cy="94" r="8" fill="#14192b"/>
+</svg>

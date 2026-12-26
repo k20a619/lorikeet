@@ -1,0 +1,19 @@
+<RCC>
+  <qresource prefix="/">
+    <file>Main.qml</file>
+    <file>Reader.qml</file>
+    <file>HtmlView.qml</file>
+    <file>SignIn.qml</file>
+    <file>Compose.qml</file>
+    <file>AddressField.qml</file>
+    <file>SendButton.qml</file>
+    <file>CommandBox.qml</file>
+    <file>SettingsDialog.qml</file>
+    <file>FolderMenu.qml</file>
+    <file>ListRow.qml</file>
+    <file>TextBox.qml</file>
+    <file>TextPad.qml</file>
+    <file>MainButton.qml</file>
+    <file alias="icon.svg">../packaging/lorikeet.svg</file>
+  </qresource>
+</RCC>

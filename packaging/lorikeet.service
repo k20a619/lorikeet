@@ -1,0 +1,13 @@
+[Unit]
+Description=Lorikeet sync engine
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=@LIB@/lorikeet-engine
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+
+[Install]
+WantedBy=graphical-session.target

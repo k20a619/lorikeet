@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Lorikeet
+GenericName=Email client
+Comment=Fast email that stays signed in
+Exec=@LIB@/lorikeet %u
+MimeType=x-scheme-handler/mailto;
+Icon=lorikeet
+Categories=Network;Email;Qt;KDE;
+StartupNotify=true
+StartupWMClass=lorikeet
