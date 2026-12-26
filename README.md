@@ -9,13 +9,29 @@ Works with Gmail, Outlook and Microsoft 365, Proton Mail (through Proton Mail Br
 
 ## Install
 
-| Distribution | Package | Install with |
-| --- | --- | --- |
-| Arch, CachyOS, EndeavourOS | [lorikeet-x86_64.pkg.tar.zst](https://github.com/k20a619/lorikeet/releases/latest/download/lorikeet-x86_64.pkg.tar.zst) | `sudo pacman -U ./lorikeet-x86_64.pkg.tar.zst` |
-| Debian 13, Ubuntu 26.04 | [lorikeet-amd64.deb](https://github.com/k20a619/lorikeet/releases/latest/download/lorikeet-amd64.deb) | `sudo apt install ./lorikeet-amd64.deb` |
-| Fedora 44 | [lorikeet-x86_64.rpm](https://github.com/k20a619/lorikeet/releases/latest/download/lorikeet-x86_64.rpm) | `sudo dnf install ./lorikeet-x86_64.rpm` |
+**Arch, CachyOS, EndeavourOS**
 
-Packages are 64-bit x86 only. To update, install the newer package the same way.
+```sh
+curl -fLO https://github.com/k20a619/lorikeet/releases/latest/download/lorikeet-x86_64.pkg.tar.zst
+sudo pacman -U ./lorikeet-x86_64.pkg.tar.zst
+```
+
+**Debian 13, Ubuntu 26.04**
+
+```sh
+curl -fLO https://github.com/k20a619/lorikeet/releases/latest/download/lorikeet-amd64.deb
+sudo apt install ./lorikeet-amd64.deb
+```
+
+**Fedora 44**
+
+```sh
+curl -fLO https://github.com/k20a619/lorikeet/releases/latest/download/lorikeet-x86_64.rpm
+sudo dnf install ./lorikeet-x86_64.rpm
+```
+
+Packages are 64-bit x86 only. To update, run the same commands again.
+The files are also on the [releases page](https://github.com/k20a619/lorikeet/releases/latest).
 
 ## Features
 
