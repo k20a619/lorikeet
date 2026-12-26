@@ -124,7 +124,8 @@ void MailScheme::requestStarted(QWebEngineUrlRequestJob *job) {
         "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src " + images +
         "; form-action 'none'; base-uri 'none'\"><meta name=referrer content=no-referrer>"
         "<style>html{background:#fff;color:#1b1d1f;font:15px/1.5 sans-serif}body{margin:20px 24px;"
-        "overflow-wrap:anywhere}img{max-width:100%}table{max-width:100%}iframe,object,embed{display:none}</style>";
+        // Not "anywhere" or 100%: those let a table squeeze its columns to one letter and its icons to slivers.
+        "overflow-wrap:break-word}img{max-width:calc(100vw - 48px)}table{max-width:100%}iframe,object,embed{display:none}</style>";
     auto *buf = new QBuffer(job);
     buf->setData(head + html);
     buf->open(QIODevice::ReadOnly);

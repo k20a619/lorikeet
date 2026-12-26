@@ -892,6 +892,8 @@ def window(server):
     people = [("Priya Nair", "Lunch on Friday?"), ("Harbour Dental", "Your appointment is confirmed"), ("Sam Okafor", "Notes from the design review"),
               ("City Library", "Two items are due soon"), ("Mei Tanaka", "Re: photos from the coast"), ("Northline Energy", "Your December statement")]
     box.create("Receipts")
+    # A narrow column beside a greedy one, as in GitHub's mail. The window test measures the icon.
+    hostile += ('<table style="width:100%"><tr><th style="width:24px">Status</th><th style="width:100%">Job</th></tr><tr><td><img width="24" height="24" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z/AfAAQAAf8iCjrwAAAAAElFTkSuQmCC"></td><td>Build</td></tr></table>')
     items = []
     for i in range(260):
         who, what = people[i % 6]

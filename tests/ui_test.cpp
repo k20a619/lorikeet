@@ -519,7 +519,14 @@ int main(int argc, char **argv) {
     need(QTest::qWaitFor([&] { return subject(pageOf(late)) == "Your order has shipped"; }, 3000), "with its own text");
     need(subject(pageOf(early)) == "Re: Weekend plans", "and the first one keeps its own");
     QTest::qWait(2000);
-    late->grabWindow().save(qEnvironmentVariable("LORIKEET_SHOTS") + "/own-window-html.png");
+    const auto drawn = late->grabWindow();
+    drawn.save(qEnvironmentVariable("LORIKEET_SHOTS") + "/own-window-html.png");
+    QRect icon;
+    for (int y = 0; y < drawn.height(); ++y)
+        for (int x = 0; x < drawn.width(); ++x)
+            if (drawn.pixelColor(x, y) == QColor(255, 0, 255)) icon |= QRect(x, y, 1, 1);
+    if (icon.size() != QSize(24, 24)) printf("icon %dx%d\n", icon.width(), icon.height());
+    need(icon.size() == QSize(24, 24), "a table doesn't squash its icons");
     early->grabWindow().save(qEnvironmentVariable("LORIKEET_SHOTS") + "/own-window.png");
     late->requestActivate();
     QTest::qWait(200);
