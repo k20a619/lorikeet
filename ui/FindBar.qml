@@ -21,6 +21,7 @@ RowLayout {
         if (!visible) return
         if (box.activeFocus) next?.forceActiveFocus()
         visible = false
+        pause.stop()
         count = 0
         if (sheet) sheet.findText("")
         plain?.deselect()
@@ -46,16 +47,24 @@ RowLayout {
     Connections {
         target: root.sheet
         function onFindTextFinished(result) { root.count = result.numberOfMatches; root.at = result.activeMatch }
+        // A page still loading has nothing to find yet.
+        function onLoadingChanged(info) {
+            if (info.status !== 2 || !root.visible || box.text === "") return
+            root.sheet.findText("") // or the same words would only continue the search of the page before
+            root.look(0)
+        }
     }
 
+    // Searches that overlap can lose the last one, so fast typing is searched for once.
+    Timer { id: pause; interval: 120; onTriggered: root.look(0) }
     QQC2.TextField {
         id: box
         objectName: "findText"
         Layout.fillWidth: true
         placeholderText: qsTr("Find in this message")
         Accessible.name: placeholderText
-        onTextEdited: root.look(0)
-        onAccepted: root.look(1)
+        onTextEdited: pause.restart()
+        onAccepted: { const fresh = pause.running; pause.stop(); root.look(fresh ? 0 : 1) }
         Keys.onPressed: event => {
             if (event.key === Qt.Key_Escape) root.stop()
             else if (event.key === Qt.Key_F && event.modifiers === Qt.ControlModifier) box.selectAll()

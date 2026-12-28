@@ -1005,15 +1005,15 @@ def rc4(key, data):
     return bytes(out)
 
 
-def pdf_file(password=b""):
-    """Three pages, each filled with its own colour."""
+def pdf_file(password=b"", extra=b""):
+    """Three pages, each filled with its own colour, with anything extra drawn first."""
     md5 = lambda b: hashlib.md5(b).digest()
     fill = bytes.fromhex("28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a")
     owner = rc4(md5(fill)[:5], (password + fill)[:32])
     key = md5((password + fill)[:32] + owner + b"\xfc\xff\xff\xff" + b"0123456789abcdef")[:5]
     parts = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R 5 0 R 7 0 R]/Count 3>>"]
     for i, colour in enumerate((b"0 0.6 0.2", b"0.8 0.2 0", b"0.4 0 0.6")):
-        draw = colour + b" rg 0 0 595 842 re f"
+        draw = extra + colour + b" rg 0 0 595 842 re f"
         if password:
             draw = rc4(md5(key + bytes([4 + 2 * i, 0, 0, 0, 0]))[:10], draw)
         parts += [b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents %d 0 R>>" % (4 + 2 * i),
@@ -1078,12 +1078,15 @@ def window_new(server):
     append(box, mail("Newest", "Last one in.", now), when=now)
     e.until("all of it", lambda: len(e.ok("list")) == 13)
     shots = Path(os.environ.get("LORIKEET_SHOTS", e.dir))
+    # Slow to draw, for closing it halfway.
+    slow = b"".join(b"%d %d m %d %d %d %d %d %d c f\n" % tuple(random.randrange(800) for _ in range(8)) for _ in range(3000))
+    (WORK / "slow.pdf").write_bytes(pdf_file(extra=slow))
     fake = WORK / "fake-bin"
     fake.mkdir()
     (fake / "xdg-open").write_text('#!/bin/sh\necho "$1" >> "$LORIKEET_OPENED"\n')
     (fake / "xdg-open").chmod(0o755)
     env = dict(os.environ, LORIKEET_SOCKET=e.sock_path, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", LORIKEET_PART="new", LORIKEET_DOWNLOADS=str(saves),
-               PATH=f"{fake}:{os.environ['PATH']}", LORIKEET_OPENED=str(WORK / "opened"),
+               PATH=f"{fake}:{os.environ['PATH']}", LORIKEET_OPENED=str(WORK / "opened"), LORIKEET_SLOW_PDF=str(WORK / "slow.pdf"),
                QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu", QT_FORCE_STDERR_LOGGING="1", LORIKEET_SHOTS=str(shots), XDG_STATE_HOME=str(e.dir / "state"),
                DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent", LC_ALL="en_AU.UTF-8", TZ="Australia/Sydney")
     p = subprocess.run([ROOT / "ui/build-test/ui-test"], env=env, capture_output=True, text=True, timeout=110)

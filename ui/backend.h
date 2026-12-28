@@ -117,6 +117,9 @@ public:
     Q_INVOKABLE void openLink(const QUrl &url);
     Q_INVOKABLE void showInFolder(const QString &path);
     Q_INVOKABLE bool openFile(const QString &path);
+    // See pdf.h.
+    Q_INVOKABLE QJsonObject openPdf(const QString &path, const QString &password);
+    Q_INVOKABLE void closePdf(const QString &key);
     // Whether two spellings of an address open the same page.
     Q_INVOKABLE bool sameLink(const QString &a, const QString &b) const;
     // When an event is, in this PC's time zone. Takes what the "invite" request returns.

@@ -469,7 +469,7 @@ QQC2.ApplicationWindow {
         {name: qsTr("Previous message in conversation"), keys: ["P"], run: () => reader.stepPart(-1)},
         {name: qsTr("Select conversation"), keys: ["X"], run: () => pick(list.currentIndex)},
         {name: qsTr("Select all"), keys: ["Ctrl+A"], run: () => selectAll()},
-        {name: qsTr("Clear selection"), keys: ["Esc"], run: () => { picked = {} }},
+        {name: qsTr("Clear selection"), keys: ["Esc"], run: () => { if (reader.previewing) reader.closePreview(); else picked = {} }},
         {name: qsTr("Pin or unpin"), keys: ["Shift+P"], run: () => { const t = targets(); pin(t, !t.every(c => stateOf(c).pinned)) }},
         {name: qsTr("Mute or unmute"), keys: ["Shift+M"], run: () => { const t = targets(); mute(t, !t.every(c => stateOf(c).muted)) }},
         {name: qsTr("Block sender"), keys: [], run: () => askBlock(reader.mail)},

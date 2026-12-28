@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
-import QtQuick.Pdf
 import org.kde.kirigami as Kirigami
 
 // The pages of a PDF, as pictures only: links and scripts inside the file do nothing here.
@@ -9,16 +8,33 @@ ColumnLayout {
     id: root
     objectName: "pdfView"
     property real zoom: 1 // 1 fits the width
-    readonly property bool ready: doc.status === PdfDocument.Ready
-    readonly property int pages: ready ? doc.pageCount : 0
+    property string path
+    property string key // set while a file is open
+    property var shapes: [] // height / width of each page
+    readonly property bool ready: key !== ""
+    readonly property int pages: shapes.length
     readonly property int page: {
         const x = list.contentX + list.width / 2, y = list.contentY + list.height / 3, i = list.indexAt(x, y)
         return Math.max(0, i < 0 ? list.indexAt(x, y + list.spacing) : i) + 1 // between two pages there is none
     }
     property bool locked: false
+    property bool damaged: false
     property bool tried: false
+    readonly property bool asking: secret.activeFocus
     function takeKeys() { (locked ? secret : list).forceActiveFocus() }
-    function show(path) { doc.source = "file://" + path.split("/").map(encodeURIComponent).join("/") }
+    function leave() { shapes = [] } // pages still being made stop first
+    function show(file) { path = file; load("") }
+    function load(password) {
+        const r = Mail.openPdf(path, password)
+        locked = r.error === "password"
+        damaged = r.error === "damaged"
+        shapes = r.pages ?? []
+        key = r.key ?? ""
+        Qt.callLater(takeKeys)
+    }
+    Component.onDestruction: if (key) Mail.closePdf(key)
+    function scrollPage(by) { list.by(by * list.height * 0.9) }
+    function scrollTo(y) { if (y < 0) list.positionViewAtEnd(); else list.positionViewAtBeginning() }
     function setZoom(z) {
         const at = list.contentHeight > 0 ? (list.contentY - list.originY) / list.contentHeight : 0
         zoom = Math.max(0.25, Math.min(4, z))
@@ -28,11 +44,6 @@ ColumnLayout {
     }
     spacing: Kirigami.Units.smallSpacing
 
-    PdfDocument {
-        id: doc
-        onPasswordRequired: { root.locked = true; Qt.callLater(root.takeKeys) }
-        onStatusChanged: if (doc.status === PdfDocument.Ready) { root.locked = false; Qt.callLater(root.takeKeys) }
-    }
     RowLayout {
         visible: root.ready
         Layout.alignment: Qt.AlignHCenter
@@ -57,6 +68,12 @@ ColumnLayout {
         QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
         QQC2.ScrollBar.horizontal: QQC2.ScrollBar {}
         function by(d) { contentY = Math.max(originY, Math.min(originY + Math.max(0, contentHeight - height), contentY + d)) }
+        // These keys move through the pages here, not through the list of messages.
+        Keys.onShortcutOverride: e => {
+            const ctrl = e.modifiers === Qt.ControlModifier
+            if (ctrl ? [Qt.Key_Plus, Qt.Key_Equal, Qt.Key_Minus, Qt.Key_0].includes(e.key)
+                     : [Qt.Key_Down, Qt.Key_Up, Qt.Key_PageDown, Qt.Key_PageUp, Qt.Key_Space, Qt.Key_Home, Qt.Key_End].includes(e.key)) e.accepted = true
+        }
         Keys.onPressed: e => {
             const k = e.key, ctrl = e.modifiers & Qt.ControlModifier
             e.accepted = true
@@ -75,20 +92,19 @@ ColumnLayout {
         delegate: Item {
             id: sheet
             required property int index
-            readonly property size points: doc.pagePointSize(index)
             width: list.contentWidth
             height: paper.height
             Rectangle {
                 id: paper
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: list.fit * root.zoom
-                height: sheet.points.width > 0 ? width * sheet.points.height / sheet.points.width : width
+                height: width * (root.shapes[sheet.index] ?? 1)
                 color: "white"
-                PdfPageImage {
+                Image {
                     anchors.fill: parent
-                    document: doc
-                    currentFrame: sheet.index
-                    asynchronous: true
+                    source: "image://pdf/" + root.key + "/" + sheet.index
+                    cache: false
+                    retainWhileLoading: true
                     // Sharp when zoomed in, without asking for a picture that fills the memory.
                     sourceSize.width: Math.min(4000, Math.round(paper.width * Screen.devicePixelRatio))
                     Accessible.name: qsTr("Page %1 of %2").arg(sheet.index + 1).arg(root.pages)
@@ -105,12 +121,12 @@ ColumnLayout {
             objectName: "pdfPassword"
             Layout.fillWidth: true
             Accessible.name: qsTr("Password")
-            onAccepted: { root.tried = true; doc.password = text; text = "" }
+            onAccepted: { root.tried = true; const word = text; text = ""; root.load(word) }
         }
     }
     QQC2.Label {
         objectName: "pdfError"
-        visible: doc.status === PdfDocument.Error && !root.locked
+        visible: root.damaged
         Layout.alignment: Qt.AlignCenter
         text: qsTr("This PDF can't be shown here. Open it in another app instead.")
     }

@@ -11,10 +11,17 @@ WebEngineView {
     signal followed(url link)
     function show(html, images, style) {
         Mail.fillPage(profile, html, images, (style ?? "") + "html{position:relative!important;margin-top:" + room / zoomFactor + "px!important}")
+        ask()
+    }
+    // A page asked for while another is loading can be ignored, which would leave the text of one message
+    // under the name of another. So what arrived is compared with what was wanted.
+    property int shown: 0 // the turn that is really on screen
+    function ask() {
         at = 0
         turn += 1
         url = "lorikeet:message-" + turn
     }
+    Timer { id: settled; interval: 40; onTriggered: if (!view.loading && view.shown !== view.turn) view.ask() }
     // A script sent before the first page is there would stop it from loading.
     // Our own few lines run apart from the page, where scripts stay switched off.
     function run(script) { if (contentsSize.height > 0) runJavaScript(script, WebEngineScript.ApplicationWorld) }
@@ -24,7 +31,13 @@ WebEngineView {
     onRoomChanged: makeRoom()
     onContentsSizeChanged: { at = scrollPosition.y; makeRoom() } // a new page is there
     onScrollPositionChanged: at = scrollPosition.y
-    onLoadingChanged: info => { if (info.status === WebEngineView.LoadSucceededStatus) { at = scrollPosition.y; makeRoom() } }
+    onLoadingChanged: info => {
+        if (info.status !== WebEngineView.LoadSucceededStatus) return
+        at = scrollPosition.y
+        makeRoom()
+        shown = parseInt(info.url.toString().split("-").pop()) || 0
+        settled.restart()
+    }
 
     zoomFactor: (Mail.settings.textSize ?? 100) / 100
     backgroundColor: paper

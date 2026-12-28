@@ -60,6 +60,7 @@ overrides:
       - ca-certificates
       - libc6 (>= ${GLIBC})
       - libqt6dbus6
+      - libqt6pdf6
       - libqt6quickcontrols2-6
       - libqt6webenginequick6
       - qml6-module-org-kde-desktop
@@ -68,7 +69,6 @@ overrides:
       - qml6-module-qtquick-controls
       - qml6-module-qtquick-dialogs
       - qml6-module-qtquick-layouts
-      - qml6-module-qtquick-pdf
       - qml6-module-qtwebengine
       - qt6-svg-plugins
       - xdg-user-dirs

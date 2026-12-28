@@ -91,7 +91,8 @@ QQC2.ApplicationWindow {
         {name: qsTr("Unsubscribe"), keys: ["Shift+U"], run: () => askUnsubscribe()},
         {name: qsTr("Show images"), keys: ["I"], run: () => reader.showImages()},
         {name: qsTr("All commands"), keys: ["Ctrl+K", "?"], run: () => commandBox.showCommands()},
-        {name: qsTr("Close"), keys: ["Esc", "Ctrl+W"], run: () => close()}
+        {name: qsTr("Close"), keys: ["Ctrl+W"], run: () => close()},
+        {name: qsTr("Back"), keys: ["Esc"], run: () => { if (reader.previewing) reader.closePreview(); else close() }}
     ]
     readonly property bool typing: commandBox.visible || questions.busy || reader.typing
     // Space presses a button reached with Tab, and scrolls the message otherwise.

@@ -1198,7 +1198,7 @@ mod live {
         let model = super::ai::pick("", &super::ai::models()).unwrap();
         let mail = "From: Sam <sam@x.org>\nSubject: Friday\nCan you send me the budget by Friday noon? Lunch is moved to 1pm.";
         for kind in ["summary", "reply"] {
-            let t = super::ai::ask(&model, kind, "Alex", mail, "").unwrap();
+            let t = super::ai::ask(&model, kind, "Alex", mail, "", 0).unwrap();
             println!("{kind} from {model}: {t}");
             assert!(!t.contains("<think>"));
         }

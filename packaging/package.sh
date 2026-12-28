@@ -16,10 +16,10 @@ deb)
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
     apt-get install -qq --no-install-recommends build-essential ca-certificates curl qt6-base-dev qt6-declarative-dev \
-        qt6-webengine-dev >/dev/null
+        qt6-pdf-dev qt6-webengine-dev >/dev/null
     file=lorikeet-amd64.deb ;;
 rpm)
-    dnf install -yq curl gcc gcc-c++ make qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwebengine-devel >/dev/null
+    dnf install -yq curl gcc gcc-c++ make qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtpdf-devel qt6-qtwebengine-devel >/dev/null
     file=lorikeet-x86_64.rpm ;;
 *)
     echo "usage: $0 archlinux|deb|rpm" >&2

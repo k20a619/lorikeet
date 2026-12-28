@@ -110,6 +110,7 @@ Rectangle {
     // ---- moving through the message
     readonly property real offset: isHtml ? web.item?.at ?? 0 : body.contentItem.contentY
     function scrollTo(y) { // below 0 is the end
+        if (previewing) { tools.scrollTo(y); return }
         if (!mail) return
         if (isHtml) { web.item?.scrollTo(y); return }
         const f = body.contentItem, last = Math.max(0, f.contentHeight - f.height)
@@ -117,6 +118,7 @@ Rectangle {
         f.contentY = y < 0 ? last : Math.min(y, last)
     }
     function scrollPage(by) {
+        if (previewing) { tools.scrollPage(by); return }
         if (!mail) return
         if (isHtml) { web.item?.scrollBy(by * 0.9); return }
         const f = body.contentItem, last = Math.max(0, f.contentHeight - f.height)
@@ -162,7 +164,9 @@ Rectangle {
         return safe(m[1] + names.slice(0, -keep).map(p => p + ".").join("")) + "<b>" + safe(names.slice(-keep).join(".")) + "</b>" + safe(m[3])
     }
     property string hovered: "" // the link under the pointer
-    function find() { if (mail) finder.start() }
+    readonly property alias previewing: tools.previewing
+    function closePreview() { tools.closePreview() }
+    function find() { if (mail) { closePreview(); finder.start() } }
     function printMail() { if (mail) tools.printMail() }
     function alwaysImages() { Mail.saveSettings({imagesFrom: trusted.filter(a => a !== sender).concat([sender])}); showImages() }
     function fetchParts() {
@@ -270,6 +274,7 @@ Rectangle {
         spacing: 0
 
         RowLayout {
+            id: toolRow
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.smallSpacing
             spacing: 0
@@ -738,7 +743,9 @@ Rectangle {
     }
     MailTools {
         id: tools
+        anchors { fill: parent; topMargin: toolRow.y + toolRow.height + Kirigami.Units.smallSpacing }
         mail: root.mail
+        status: root.notice
         images: root.imagesShown
         onSay: text => root.say(text)
         onNotice: text => { if (!text || text.endsWith("…")) root.savedPath = ""; root.notice = text }
@@ -747,6 +754,7 @@ Rectangle {
     QQC2.Menu {
         id: fileMenu
         objectName: "fileMenu"
+        onClosed: tools.takeKeys() // a closing menu gives the keyboard back to what had it before
         property var file: null
         function show(f, item, at) { file = f; popup(item, at.x, at.y) }
         QQC2.MenuItem { icon.name: "document-open"; text: qsTr("Open"); onTriggered: tools.open(fileMenu.file) }

@@ -1,8 +1,8 @@
 TARGET = lorikeet
-QT += dbus quick quickcontrols2 network webenginequick
+QT += dbus quick quickcontrols2 network pdf webenginequick
 CONFIG += c++20 release
-SOURCES += main.cpp backend.cpp editor.cpp
-HEADERS += backend.h editor.h
+SOURCES += main.cpp backend.cpp editor.cpp pdf.cpp
+HEADERS += backend.h editor.h pdf.h
 RESOURCES += ui.qrc
 # The engine's manifest is the only place the version is written.
 KVER = $$cat(../engine/Cargo.toml, lines)

@@ -11,7 +11,7 @@ Item {
     objectName: "mailTools"
     property var mail: null
     property bool images: false
-    readonly property bool busy: caution.visible || sheet.visible || looker.visible || saver.visible
+    readonly property bool busy: caution.visible || sheet.visible || looker.typing || saver.visible
     signal say(string text)
     signal saved(string path)
     signal notice(string text) // what is shown above the message; empty takes it away
@@ -32,14 +32,22 @@ Item {
             if (!Mail.openFile(r.path)) say(qsTr("No app was found to open %1.").arg(f.name))
         })
     }
+    readonly property alias previewing: looker.opened
+    property alias status: looker.status
+    function takeKeys() { looker.takeKeys() }
+    function scrollPage(by) { looker.scrollPage(by) }
+    function scrollTo(y) { looker.scrollTo(y) }
+    function closePreview() { looker.close() }
+    onMailChanged: looker.close()
+    // Printing takes a copy of its own, because it is deleted afterwards.
+    function printFile() {
+        Mail.call("preview", {message: mail.id, index: looker.file.index}, (r, e) => { if (e) say(e); else Mail.printPdf(r.pdf, r.name) })
+    }
     function preview(f) {
-        Mail.call("preview", {message: mail.id, index: f.index}, (r, e) => {
+        const id = mail.id
+        Mail.call("preview", {message: id, index: f.index}, (r, e) => {
             if (e) { say(e); return }
-            looker.title = r.name
-            looker.file = f
-            looker.html = r.html ?? ""
-            looker.pdf = r.pdf ?? ""
-            looker.open()
+            if (id === mail?.id) looker.show(f, r) // unless the reader has moved on
         })
     }
     function done(r, e) { if (e) { notice(""); say(e) } else saved(r.path) }
@@ -61,7 +69,8 @@ Item {
     // ---- printing
     property string pdf: ""
     property bool toPrinter: false
-    function printMail() { make(Mail.printFile(), true) }
+    function printMail() {
+        if (looker.opened && looker.pdf) { printFile(); return } make(Mail.printFile(), true) }
     function savePdf() { saver.ask(named(".pdf"), path => make(path, false)) }
     function make(path, printer) {
         if (!mail) return
@@ -143,31 +152,10 @@ Item {
             QQC2.Button { text: qsTr("Close"); onClicked: sheet.close() }
         }
     }
-    QQC2.Dialog {
+    FilePane {
         id: looker
-        objectName: "looker"
-        property var file: null
-        property string html
-        property string pdf
-        parent: QQC2.Overlay.overlay
-        anchors.centerIn: parent
-        width: parent.width - 60
-        height: parent.height - 60
-        modal: true
-        onOpened: if (looker.pdf) shown.item?.takeKeys()
-        Loader {
-            id: shown
-            anchors.fill: parent
-            active: looker.visible
-            source: looker.pdf ? "PdfView.qml" : "HtmlView.qml"
-            onLoaded: looker.pdf ? item.show(looker.pdf) : item.show(looker.html, false)
-            // Only when the viewer that comes with Qt was left out of the installation.
-            onStatusChanged: if (status === Loader.Error) { looker.close(); root.open(looker.file) }
-        }
-        footer: QQC2.DialogButtonBox {
-            QQC2.Button { icon.name: "document-open"; text: qsTr("Open"); onClicked: { looker.close(); root.open(looker.file) } }
-            QQC2.Button { icon.name: "document-save"; text: qsTr("Save"); onClicked: { looker.close(); root.save(looker.file) } }
-            QQC2.Button { text: qsTr("Close"); onClicked: looker.close() }
-        }
+        anchors.fill: parent
+        onOpenFile: f => root.open(f)
+        onSaveFile: f => root.save(f)
     }
 }

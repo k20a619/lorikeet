@@ -1,5 +1,6 @@
 #include "backend.h"
 #include "editor.h"
+#include "pdf.h"
 #include <QBuffer>
 #include <QCoreApplication>
 #include <QDBusConnection>
@@ -468,6 +469,10 @@ bool Backend::sameLink(const QString &a, const QString &b) const {
     };
     return !b.isEmpty() && plain(a) == plain(b);
 }
+QJsonObject Backend::openPdf(const QString &path, const QString &password) {
+    return Pdf::open(qobject_cast<QQmlEngine *>(qjsEngine(this)), path, password);
+}
+void Backend::closePdf(const QString &key) { Pdf::close(key); }
 bool Backend::openFile(const QString &path) {
     // Newer Qt hands files to a desktop service that asks which app to use, even when there is a default.
     return QProcess::startDetached("xdg-open", {path}) || QDesktopServices::openUrl(QUrl::fromLocalFile(path));

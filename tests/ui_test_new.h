@@ -42,11 +42,14 @@ static int newFeatures(Backend &mail) {
     click(chip("notes.txt"), "a file is listed");
     wait([&] { return looker->property("opened").toBool(); }, "a click previews it");
     need(launched().isEmpty(), "without starting another app");
+    need(!win->findChild<QObject *>("caution")->property("opened").toBool() && subject() == "Files for you" && named("looker")->height() < win->height() && named("looker")->x() == 0, "in the reading area");
     click(titled("Open"), "the preview offers to open it");
     wait([&] { return launched().size() == 1; }, "in its usual app");
     QTest::qWait(300);
     QFile opened(launched()[0]);
     need(opened.open(QIODevice::ReadOnly) && opened.readAll().trimmed() == "remember the milk", "with what is in it");
+    click(named("backToMessage"), "there is a way back to the message");
+    need(!looker->property("opened").toBool() && chip("setup.sh"), "which shows it again");
     click(chip("setup.sh"), "a script is listed");
     auto *caution = win->findChild<QObject *>("caution");
     wait([&] { return caution->property("opened").toBool(); }, "a file that could run isn't opened");
@@ -67,7 +70,7 @@ static int newFeatures(Backend &mail) {
     // Through the menu a person would use, because the menu has to offer it too.
     const auto look = [&](const char *f) {
         auto *c = chip(f);
-        need(c, "a PDF is listed");
+        need(c, qPrintable(QString("a PDF is listed: ") + f));
         QTest::mouseClick(win, Qt::RightButton, {}, centre(c));
         QTest::qWait(400);
         click(titled("Preview"), "its menu offers a preview");
@@ -90,6 +93,9 @@ static int newFeatures(Backend &mail) {
     shot("new-pdf");
     QTest::keyClick(win, Qt::Key_End);
     wait([&] { return has(QColor(102, 0, 153)) && named("pdfView")->property("page").toInt() == 3; }, "End goes to the last page");
+    QTest::keyClick(win, Qt::Key_Up);
+    QTest::qWait(200);
+    need(looker->property("opened").toBool() && subject() == "Files for you", "arrows stay in the PDF");
     QTest::keyClick(win, Qt::Key_Minus, Qt::ControlModifier);
     need(named("pdfView")->property("zoom").toReal() < 1, "Ctrl+minus zooms out");
     QTest::keyClick(win, Qt::Key_Escape);
@@ -111,6 +117,34 @@ static int newFeatures(Backend &mail) {
     shot("new-pdf-broken");
     QTest::keyClick(win, Qt::Key_Escape);
     QTest::qWait(300);
+    // Closing or zooming while a page is being drawn used to crash inside Qt.
+    const QVariantMap slow{{"name", "slow.pdf"}, {"pdf", qEnvironmentVariable("LORIKEET_SLOW_PDF")}};
+    for (int i = 0; i < 120; i++) {
+        QMetaObject::invokeMethod(looker, "show", Q_ARG(QVariant, QVariantMap()), Q_ARG(QVariant, slow));
+        QTest::qWait(i * 7 % 40);
+        if (i % 2) QMetaObject::invokeMethod(named("pdfView"), "setZoom", Q_ARG(QVariant, 0.5 + i % 5 * 0.3));
+        QTest::qWait(i * 11 % 30);
+        QMetaObject::invokeMethod(looker, "close");
+    }
+    // Moving on while a message is loading must not leave its text under the next one.
+    auto *page = seek(win->contentItem(), [](QQuickItem *i) { return i->property("turn").isValid() && i->property("shown").isValid(); });
+    need(page, "the page is there");
+    for (int i = 0; i < 25; i++) {
+        for (const char *s : {"Your account is locked", "Files for you"}) {
+            QMetaObject::invokeMethod(win, "openAt", Q_ARG(QVariant, rowOf(s)), Q_ARG(QVariant, false), Q_ARG(QVariant, false));
+            wait([&] { return subject() == s; }, s);
+            QTest::qWait(i % 13);
+        }
+        wait([&] { return page->property("shown") == page->property("turn") && !page->property("loading").toBool(); }, "the text belongs to the open message");
+    }
+    QTest::qWait(400);
+    shot("new-after-switching");
+    if (auto *all = titled("Show all 6 files")) click(all, "a long list of files is folded");
+    look("bill #1.pdf");
+    QTest::keyClick(win, Qt::Key_J);
+    wait([&] { return subject() != "Files for you"; }, "J still goes to the next message");
+    need(!looker->property("opened").toBool(), "and leaves the file");
+    open("Files for you");
     click(titled("Save all"), "Save all is offered");
     wait([&] { return downloads().size() == 6; }, "and saves every file");
 
@@ -120,7 +154,8 @@ static int newFeatures(Backend &mail) {
     need(named("findBar"), "Ctrl+F opens the find bar");
     type("paint");
     auto *bar = named("findBar");
-    wait([&] { return bar->property("count").toInt() == 3; }, "words are found in a page");
+    QTest::qWaitFor([&] { return bar->property("count").toInt() == 3; }, 6000);
+    need(bar->property("count").toInt() == 3, qPrintable("words are found in a page: " + text("findText") + " " + QString::number(bar->property("count").toInt())));
     QTest::keyClick(win, Qt::Key_Return);
     wait([&] { return bar->property("at").toInt() == 2; }, "Enter goes to the next one");
     shot("new-find");
