@@ -530,6 +530,52 @@ int main(int argc, char **argv) {
     early->grabWindow().save(qEnvironmentVariable("LORIKEET_SHOTS") + "/own-window.png");
     late->requestActivate();
     QTest::qWait(200);
+    // Every address above the message can be copied, by selecting it or with a right click.
+    pageOf(late)->setProperty("account", "me@test.local");
+    QTest::qWait(200);
+    auto line = [&](const char *name) { return late->findChild<QQuickItem *>(name); };
+    auto spot = [&](QQuickItem *text, const QString &what) {
+        QRectF r;
+        const int at = text->property("text").toString().indexOf(what);
+        need(at >= 0, "the address is shown");
+        QMetaObject::invokeMethod(text, "positionToRectangle", Q_RETURN_ARG(QRectF, r), Q_ARG(int, at + 3));
+        return text->mapToScene(r.center()).toPoint();
+    };
+    auto *clip = QGuiApplication::clipboard();
+    const std::pair<const char *, const char *> addresses[] = {{"fromLine", "sender@example.com"}, {"toLine", "person1@example.org"}, {"receivedLine", "me@test.local"}};
+    for (const auto &[name, address] : addresses) {
+        auto *text = line(name);
+        clip->setText("nothing");
+        QTest::mouseClick(late, Qt::LeftButton, {}, spot(text, address));
+        QTest::keyClick(late, Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClick(late, Qt::Key_C, Qt::ControlModifier);
+        need(clip->text() == text->property("text").toString(), "Ctrl+A and Ctrl+C copy the line");
+        QTest::mouseClick(late, Qt::RightButton, {}, spot(text, address));
+        auto *menu = text->findChild<QObject *>("addressMenu");
+        need(QTest::qWaitFor([&] { return menu->property("opened").toBool(); }, 2000), "a right click opens a menu");
+        auto *item = text->findChild<QObject *>("copyAddress");
+        if (!item) for (auto *w : QGuiApplication::allWindows()) if (!item) item = w->findChild<QObject *>("copyAddress");
+        need(item && item->property("text").toString() == QString("Copy ") + address, "which offers the address");
+        if (text == line("toLine")) late->grabWindow().save(qEnvironmentVariable("LORIKEET_SHOTS") + "/copy-address.png");
+        QMetaObject::invokeMethod(item, "triggered");
+        need(clip->text() == address, "and copies only that");
+        QMetaObject::invokeMethod(menu, "close");
+        need(QTest::qWaitFor([&] { return !menu->property("visible").toBool(); }, 2000), "the menu closes");
+        const auto from = spot(text, address);
+        clip->setText("nothing");
+        QTest::mousePress(late, Qt::LeftButton, {}, from);
+        QTest::mouseMove(late, from + QPoint(25, 0));
+        QTest::mouseMove(late, from + QPoint(50, 0));
+        QTest::mouseRelease(late, Qt::LeftButton, {}, from + QPoint(50, 0));
+        QTest::keyClick(late, Qt::Key_C, Qt::ControlModifier);
+        need(clip->text().size() > 2 && QString(address).contains(clip->text()), "part of it can be dragged over and copied");
+    }
+    const auto folded = line("toLine")->height();
+    auto *all = line("allRecipients");
+    need(all->isVisible() && folded < 60, "a long list of people is folded");
+    QTest::mouseClick(late, Qt::LeftButton, {}, all->mapToScene(QPointF(all->width() / 2, all->height() / 2)).toPoint());
+    need(QTest::qWaitFor([&] { return line("toLine")->height() > folded * 2; }, 2000), "and opens");
+    late->grabWindow().save(qEnvironmentVariable("LORIKEET_SHOTS") + "/all-recipients.png");
     QTest::keyClick(late, Qt::Key_I);
     QTest::qWait(300);
     need(pageOf(late)->property("imagesShown").toBool() && !reader->property("imagesShown").toBool(), "images are allowed in that window only");

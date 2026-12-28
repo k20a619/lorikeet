@@ -909,7 +909,8 @@ def window(server):
         head, rest = raw.split(b"Message-ID: ", 1)
         ids = b"Message-ID: <w%d@x>\r\n" % n + (b"References: " + b" ".join(b"<w%d@x>" % i for i in range(n)) + b"\r\n" if n else b"")
         append(box, head + ids + rest.split(b"\r\n", 1)[1], when=now - 900 + n * 200)
-    append(box, mail("Your order has shipped", html=hostile, when=now).replace(b"Test Sender", b"Corner Store"), when=now)
+    append(box, mail("Your order has shipped", html=hostile, when=now).replace(b"Test Sender", b"Corner Store").replace(
+        b"To: me@test.local", b"To: me@test.local, " + b",\r\n ".join(b"Person %d <person%d@example.org>" % (i, i) for i in range(40))), when=now)
     out = Outgoing()
     e = Engine("window", {"LORIKEET_TEST_APP_ID": BUILT_IN})
     e.ok("save_settings", values={"undoSeconds": 3, "templates": [{"name": "ty", "text": "Thank you, talk soon."}]})

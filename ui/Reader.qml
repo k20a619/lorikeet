@@ -275,13 +275,12 @@ Rectangle {
             }
             RowLayout {
                 Layout.fillWidth: true
-                Kirigami.SelectableLabel {
+                AddressText {
+                    objectName: "fromLine"
                     Layout.fillWidth: true
                     Layout.minimumWidth: Kirigami.Units.gridUnit * 6
                     // The real address is always visible, because display names are easy to fake.
                     text: root.mail ? (root.mail.fromName ? root.mail.fromName + "  <" + root.mail.fromAddr + ">" : root.mail.fromAddr) : ""
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
                 }
                 QQC2.Button {
                     visible: root.wide && !!root.mail?.canUnsubscribe
@@ -298,20 +297,33 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true
                 visible: recipients.text !== "" || root.account !== ""
-                QQC2.Label {
+                AddressText {
                     id: recipients
+                    objectName: "toLine"
+                    property bool open: false
+                    readonly property real folded: Math.ceil(contentHeight / Math.max(1, lineCount) * 2)
                     Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignTop
+                    // A long list of people would push the message off the screen.
+                    Layout.preferredHeight: open ? contentHeight : Math.min(contentHeight, folded)
+                    clip: !open
                     text: root.mail?.to ? qsTr("To %1").arg(root.mail.to) : ""
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
+                    onTextChanged: open = false
                     opacity: 0.7
                 }
-                QQC2.Label {
+                QQC2.ToolButton {
+                    objectName: "allRecipients"
+                    visible: recipients.lineCount > 2
+                    Layout.alignment: Qt.AlignTop
+                    text: recipients.open ? qsTr("Show fewer") : qsTr("Show all")
+                    onClicked: recipients.open = !recipients.open
+                }
+                AddressText {
+                    objectName: "receivedLine"
                     visible: root.account !== ""
                     Layout.maximumWidth: root.width / 2
+                    Layout.alignment: Qt.AlignTop
                     text: qsTr("Received by %1").arg(root.account)
-                    textFormat: Text.PlainText
-                    elide: Text.ElideMiddle
                     opacity: 0.7
                 }
             }
