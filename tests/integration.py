@@ -991,6 +991,44 @@ def window(server):
     return "; ".join(s for s in said if not s.startswith("BLOCKED"))
 
 
+def rc4(key, data):
+    s, j, out = list(range(256)), 0, bytearray()
+    for i in range(256):
+        j = (j + s[i] + key[i % len(key)]) % 256
+        s[i], s[j] = s[j], s[i]
+    i = j = 0
+    for b in data:
+        i = (i + 1) % 256
+        j = (j + s[i]) % 256
+        s[i], s[j] = s[j], s[i]
+        out.append(b ^ s[(s[i] + s[j]) % 256])
+    return bytes(out)
+
+
+def pdf_file(password=b""):
+    """Three pages, each filled with its own colour."""
+    md5 = lambda b: hashlib.md5(b).digest()
+    fill = bytes.fromhex("28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a")
+    owner = rc4(md5(fill)[:5], (password + fill)[:32])
+    key = md5((password + fill)[:32] + owner + b"\xfc\xff\xff\xff" + b"0123456789abcdef")[:5]
+    parts = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R 5 0 R 7 0 R]/Count 3>>"]
+    for i, colour in enumerate((b"0 0.6 0.2", b"0.8 0.2 0", b"0.4 0 0.6")):
+        draw = colour + b" rg 0 0 595 842 re f"
+        if password:
+            draw = rc4(md5(key + bytes([4 + 2 * i, 0, 0, 0, 0]))[:10], draw)
+        parts += [b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents %d 0 R>>" % (4 + 2 * i),
+                  b"<</Length %d>>stream\n%s\nendstream" % (len(draw), draw)]
+    if password:
+        parts.append(b"<</Filter/Standard/V 1/R 2/P -4/O<%s>/U<%s>>>" % (owner.hex().encode(), rc4(key, fill).hex().encode()))
+    lock = b"/Encrypt 9 0 R/ID[<%s><%s>]" % ((b"0123456789abcdef".hex().encode(),) * 2) if password else b""
+    out, at = b"%PDF-1.4\n", []
+    for i, p in enumerate(parts):
+        at.append(len(out))
+        out += b"%d 0 obj%s endobj\n" % (i + 1, p)
+    table = b"".join(b"%010d 00000 n \n" % a for a in at)
+    return out + b"xref\n0 %d\n0000000000 65535 f \n%strailer<</Size %d/Root 1 0 R%s>>\nstartxref\n%d\n%%%%EOF" % (len(at) + 1, table, len(at) + 1, lock, len(out))
+
+
 def window_new(server):
     """The newer parts of the window, in a process of its own."""
     user, now = "new@test.local", time.time()
@@ -1012,6 +1050,10 @@ def window_new(server):
     png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 300, 200, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + b"\x00\x66\xcc" * 300) * 200)) + chunk(b"IEND", b"")
     m.add_attachment(png, maintype="image", subtype="png", filename="sky.png")
     m.add_attachment(b"#!/bin/sh\necho hi\n", maintype="application", subtype="x-sh", filename="setup.sh")
+    # Named as a PDF but labelled as plain data, as many companies send them.
+    m.add_attachment(pdf_file(), maintype="application", subtype="octet-stream", filename="bill #1.pdf")
+    m.add_attachment(pdf_file(b"open"), maintype="application", subtype="pdf", filename="locked.pdf")
+    m.add_attachment(b"%PDF-1.4 cut short", maintype="application", subtype="pdf", filename="broken.pdf")
     append(box, m.as_bytes(policy=email.policy.SMTP), when=now - 100)
     bad = mail("Your account is locked", html="<p>Sign in: <a href='https://evil.example/login'>www.mybank.com</a> or <a href='https://example.org/ok'>example.org</a></p>", when=now - 200)
     append(box, b"Authentication-Results: mx.test.local; dmarc=fail header.from=example.com\r\n" + bad, when=now - 200)
@@ -1247,7 +1289,7 @@ def attachments(server):
     p = Path(e.ok("open_file", message=files, index=at["bill.pdf"])["path"])
     assert p.read_bytes() == b"%PDF-1.4" and p.name == "bill.pdf" and p.stat().st_mode & 0o777 == 0o400 and p.parent.stat().st_mode & 0o777 == 0o700
     assert e.ok("open_file", message=files, index=at["photo.desktop"]) == {"unsafe": True, "name": "photo.desktop"}
-    assert "&lt;b&gt;notes" in e.ok("preview", message=files, index=at["notes.txt"])["html"] and "error" in e.ask("preview", message=files, index=at["bill.pdf"])
+    assert "&lt;b&gt;notes" in e.ok("preview", message=files, index=at["notes.txt"])["html"] and Path(e.ok("preview", message=files, index=at["bill.pdf"])["pdf"]).read_bytes() == b"%PDF-1.4"
     r = e.ok("save_all", message=files)
     assert r["count"] == 3 and (e.dir / "bill.pdf").exists() and (e.dir / "notes.txt").exists()
     assert e.ok("save", message=files, index=at["bill.pdf"])["path"].endswith("bill (1).pdf"), "nothing is overwritten"

@@ -16,6 +16,7 @@
     <file>FindBar.qml</file>
     <file>InviteCard.qml</file>
     <file>MailTools.qml</file>
+    <file>PdfView.qml</file>
     <file>RuleList.qml</file>
     <file>PeopleList.qml</file>
     <file>i18n/de.qm</file>

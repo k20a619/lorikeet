@@ -144,6 +144,10 @@ fn for_opening(name: &str, data: &[u8]) -> Res<PathBuf> {
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
+/// Many senders label a PDF as something else, so the name counts too. Some put a few bytes before the start.
+fn is_pdf(name: &str, mime: &str, data: &[u8]) -> bool {
+    (mime.ends_with("pdf") || name.to_lowercase().ends_with(".pdf")) && data.windows(5).take(1024).any(|w| w == b"%PDF-")
+}
 /// A page showing a picture or text, for the same locked-down view that shows mail.
 fn page(name: &str, mime: &str, data: &[u8]) -> Option<String> {
     let kind = if mime == "application/octet-stream" { compose::mime_type(name) } else { mime };
@@ -219,6 +223,9 @@ impl Hub {
         let raw = self.raw(id)?;
         let kind = mime::body(&raw).attachments.into_iter().find(|a| a.index == index).map(|a| a.mime).unwrap_or_default();
         let (name, data) = mime::attachment(&raw, index).ok_or("That file isn't in the message.")?;
+        if is_pdf(&name, &kind, &data) {
+            return Ok(json!({"pdf": for_opening("preview.pdf", &data)?, "name": name}));
+        }
         page(&name, &kind, &data)
             .map(|h| json!({"html": h, "name": name}))
             .ok_or("This kind of file can't be previewed. Open it instead.".into())

@@ -1863,6 +1863,41 @@
     </message>
 </context>
 <context>
+    <name>PdfView</name>
+    <message>
+        <source>Zoom out</source>
+        <translation>Verkleinern</translation>
+    </message>
+    <message>
+        <source>Fit width</source>
+        <translation>An Breite anpassen</translation>
+    </message>
+    <message>
+        <source>Zoom in</source>
+        <translation>Vergrößern</translation>
+    </message>
+    <message>
+        <source>Page %1 of %2</source>
+        <translation>Seite %1 von %2</translation>
+    </message>
+    <message>
+        <source>That password didn&apos;t work. Try again.</source>
+        <translation>Das Passwort war falsch. Versuchen Sie es noch einmal.</translation>
+    </message>
+    <message>
+        <source>This PDF needs a password.</source>
+        <translation>Diese PDF-Datei braucht ein Passwort.</translation>
+    </message>
+    <message>
+        <source>Password</source>
+        <translation>Passwort</translation>
+    </message>
+    <message>
+        <source>This PDF can&apos;t be shown here. Open it in another app instead.</source>
+        <translation>Diese PDF-Datei kann hier nicht angezeigt werden. Öffnen Sie sie in einer anderen App.</translation>
+    </message>
+</context>
+<context>
     <name>PeopleList</name>
     <message>
         <source>Remove %1</source>

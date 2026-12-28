@@ -17,7 +17,7 @@ Item {
     signal notice(string text) // what is shown above the message; empty takes it away
 
     // ---- files
-    function canPreview(f) { return /^image\/(png|jpe?g|gif|webp|bmp|avif)$|^text\/(plain|csv|markdown|x-log)$/i.test(f.mime) || /\.(png|jpe?g|gif|webp|txt|csv|md|log)$/i.test(f.name) }
+    function canPreview(f) { return /^image\/(png|jpe?g|gif|webp|bmp|avif)$|^text\/(plain|csv|markdown|x-log)$|^application\/(x-)?pdf$/i.test(f.mime) || /\.(png|jpe?g|gif|webp|txt|csv|md|log|pdf)$/i.test(f.name) }
     function open(f) {
         const id = mail.id
         notice(qsTr("Opening %1…").arg(f.name))
@@ -37,7 +37,8 @@ Item {
             if (e) { say(e); return }
             looker.title = r.name
             looker.file = f
-            looker.html = r.html
+            looker.html = r.html ?? ""
+            looker.pdf = r.pdf ?? ""
             looker.open()
         })
     }
@@ -147,16 +148,21 @@ Item {
         objectName: "looker"
         property var file: null
         property string html
+        property string pdf
         parent: QQC2.Overlay.overlay
         anchors.centerIn: parent
         width: parent.width - 60
         height: parent.height - 60
         modal: true
+        onOpened: if (looker.pdf) shown.item?.takeKeys()
         Loader {
+            id: shown
             anchors.fill: parent
             active: looker.visible
-            source: "HtmlView.qml"
-            onLoaded: item.show(looker.html, false)
+            source: looker.pdf ? "PdfView.qml" : "HtmlView.qml"
+            onLoaded: looker.pdf ? item.show(looker.pdf) : item.show(looker.html, false)
+            // Only when the viewer that comes with Qt was left out of the installation.
+            onStatusChanged: if (status === Loader.Error) { looker.close(); root.open(looker.file) }
         }
         footer: QQC2.DialogButtonBox {
             QQC2.Button { icon.name: "document-open"; text: qsTr("Open"); onClicked: { looker.close(); root.open(looker.file) } }

@@ -1,6 +1,6 @@
 [package]
 name = "lorikeet-engine"
-version = "0.12.0"
+version = "0.12.1"
 edition = "2021"
 license = "MIT"
 description = "Mail engine for the Lorikeet desktop client"

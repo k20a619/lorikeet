@@ -54,8 +54,52 @@ static int newFeatures(Backend &mail) {
     need(blue, "and is really shown");
     QTest::keyClick(win, Qt::Key_Escape);
     QTest::qWait(300);
+    // Through the menu a person would use, because the menu has to offer it too.
+    const auto look = [&](const char *f) {
+        auto *c = chip(f);
+        need(c, "a PDF is listed");
+        QTest::mouseClick(win, Qt::RightButton, {}, centre(c));
+        QTest::qWait(400);
+        click(titled("Preview"), "its menu offers a preview");
+        wait([&] { return looker->property("opened").toBool(); }, "a PDF can be previewed");
+    };
+    const auto has = [&](QColor c) {
+        const auto v = win->grabWindow();
+        for (int x = 0; x < v.width(); x += 8) for (int y = 0; y < v.height(); y += 8) {
+            const auto p = v.pixelColor(x, y);
+            if (qAbs(p.red() - c.red()) + qAbs(p.green() - c.green()) + qAbs(p.blue() - c.blue()) < 12) return true;
+        }
+        return false;
+    };
+    look("bill #1.pdf");
+    wait([&] { return has(QColor(0, 153, 51)); }, "its first page is really shown");
+    need(named("pdfView")->property("pages").toInt() == 3, "all its pages are there");
+    shot("new-pdf");
+    QTest::keyClick(win, Qt::Key_End);
+    wait([&] { return has(QColor(102, 0, 153)) && named("pdfView")->property("page").toInt() == 3; }, "End goes to the last page");
+    QTest::keyClick(win, Qt::Key_Minus, Qt::ControlModifier);
+    need(named("pdfView")->property("zoom").toReal() < 1, "Ctrl+minus zooms out");
+    QTest::keyClick(win, Qt::Key_Escape);
+    QTest::qWait(300);
+    look("locked.pdf");
+    wait([&] { auto *i = named("pdfPassword"); return i && i->isVisible() && i->hasActiveFocus(); }, "a locked PDF asks for its password");
+    type("wrong");
+    QTest::keyClick(win, Qt::Key_Return);
+    QTest::qWait(300);
+    need(named("pdfPassword")->isVisible() && !has(QColor(0, 153, 51)), "a wrong password doesn't open it");
+    shot("new-pdf-locked");
+    type("open");
+    QTest::keyClick(win, Qt::Key_Return);
+    wait([&] { return has(QColor(0, 153, 51)); }, "the right one does");
+    QTest::keyClick(win, Qt::Key_Escape);
+    QTest::qWait(300);
+    look("broken.pdf");
+    wait([&] { auto *i = named("pdfError"); return i && i->isVisible(); }, "a damaged PDF says so");
+    shot("new-pdf-broken");
+    QTest::keyClick(win, Qt::Key_Escape);
+    QTest::qWait(300);
     click(titled("Save all"), "Save all is offered");
-    wait([&] { return downloads().size() == 3; }, "and saves every file");
+    wait([&] { return downloads().size() == 6; }, "and saves every file");
 
     // ---- finding
     QTest::keyClick(win, Qt::Key_F, Qt::ControlModifier);
