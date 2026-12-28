@@ -46,6 +46,13 @@ QQC2.ApplicationWindow {
     readonly property bool roomy: width >= 700
     readonly property int edge: Kirigami.Units.gridUnit
     readonly property var accounts: Mail.accounts
+    // Everything a message can come from: each account, followed by its extra addresses.
+    readonly property var senders: accounts.reduce((all, a) => all.concat([{account: a.id, addr: a.email, name: a.name, from: ""}],
+        (Mail.settings.aliases?.[a.id] ?? []).filter(x => x.addr).map(x => ({account: a.id, addr: x.addr, name: x.name || a.name, from: x.addr}))), [])
+    readonly property var chosenSender: senders[from.currentIndex] ?? null
+    // While it's open here, its copy on the server waits for a pause, and isn't cleaned up.
+    onDraftIdChanged: if (draftId >= 0) Mail.call("draft_open", {draftId: draftId, open: true})
+    Component.onCompleted: if (draftId >= 0) Mail.call("draft_open", {draftId: draftId, open: true})
     function signature(id) { return Mail.settings.signatures?.[id] ?? "" }
 
     Settings {
@@ -59,8 +66,9 @@ QQC2.ApplicationWindow {
     // For a reply, "source" is the message being answered and "mode" is reply or all.
     function load(draft, source, mode) {
         base = draft
-        const i = accounts.findIndex(a => a.id === (draft.account || Mail.settings.defaultAccount))
-        from.currentIndex = Math.max(0, i)
+        const account = draft.account || Mail.settings.defaultAccount
+        const exact = senders.findIndex(s => s.account === account && s.from.toLowerCase() === (draft.from ?? "").toLowerCase())
+        from.currentIndex = Math.max(0, exact >= 0 ? exact : senders.findIndex(s => s.account === account))
         to.fill(draft.to ?? "")
         cc.fill(draft.cc ?? "")
         bcc.fill(draft.bcc ?? "")
@@ -71,7 +79,7 @@ QQC2.ApplicationWindow {
         kept = files
         quote = draft.quote ?? ""
         remind.days = draft.remindDays ?? 0
-        const sig = signature(accounts[from.currentIndex]?.id)
+        const sig = signature(chosenSender?.account)
         // A draft that was saved before already has its signature.
         const old = draftId >= 0 && (draft.html || draft.body)
         signed = sig
@@ -89,7 +97,7 @@ QQC2.ApplicationWindow {
         if (to.text) body.forceActiveFocus(); else to.forceActiveFocus()
     }
     function draft() {
-        return Object.assign({}, base, {account: accounts[from.currentIndex]?.id ?? 0, to: to.text, cc: cc.text, bcc: bcc.text,
+        return Object.assign({}, base, {account: chosenSender?.account ?? 0, from: chosenSender?.from ?? "", to: to.text, cc: cc.text, bcc: bcc.text,
             subject: subject.text, body: editor.text(), html: editor.html(), quote: quote, files: files, remindDays: remind.days})
     }
     function switchReply() {
@@ -146,7 +154,7 @@ QQC2.ApplicationWindow {
             const odd = []
             if (!subject.text.trim()) odd.push(qsTr("It has no subject."))
             if (!own && files.length === 0 && !forward) odd.push(qsTr("Nothing is written in it."))
-            if (/attach/i.test(own) && files.length === 0) odd.push(qsTr("It mentions an attachment, but nothing is attached."))
+            if (/attach|anhang|anhäng|angehängt|pièces? jointes?|ci-joint|adjunt/i.test(own) && files.length === 0) odd.push(qsTr("It mentions an attachment, but nothing is attached."))
             if (odd.length > 0) { missing.asked = true; missing.at = at ?? 0; missing.why = odd.join("\n"); missing.open(); return }
         }
         autosave.stop()
@@ -246,6 +254,7 @@ QQC2.ApplicationWindow {
         }
         if (!leaving && wrote && draftId >= 0) root.stored(draftId)
         if (visibility === Window.Windowed) { size.width = width; size.height = height }
+        if (draftId >= 0) Mail.call("draft_open", {draftId: draftId, open: false})
         root.finished()
         root.destroy(200)
     }
@@ -331,22 +340,23 @@ QQC2.ApplicationWindow {
 
         Field {
             label: qsTr("From")
-            shown: root.accounts.length > 1
+            shown: root.senders.length > 1
             QQC2.ComboBox {
                 id: from
                 Layout.fillWidth: true
                 flat: true
                 Accessible.name: qsTr("From")
-                model: root.accounts.map(a => a.name ? a.name + " <" + a.email + ">" : a.email)
+                objectName: "fromPick"
+                model: root.senders.map(s => s.name ? s.name + " <" + s.addr + ">" : s.addr)
                 onActivated: {
-                    const next = root.signature(root.accounts[currentIndex]?.id)
+                    const next = root.signature(root.chosenSender?.account)
                     editor.swapEnd(root.signed, next)
                     root.signed = next
                     root.touch()
                 }
             }
         }
-        Line { visible: root.accounts.length > 1 }
+        Line { visible: root.senders.length > 1 }
         Field {
             label: qsTr("To")
             AddressField { id: to; objectName: "to"; label: qsTr("To"); Layout.fillWidth: true; onEdited: root.touch() }

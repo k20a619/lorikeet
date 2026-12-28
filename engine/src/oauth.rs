@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 pub const MAIL: &str = "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send";
 pub const GRAPH: &str = "https://graph.microsoft.com/Mail.Send";
+/// Only asked for when someone wants their Outlook address book here.
+pub const CONTACTS: &str = "https://graph.microsoft.com/Contacts.Read";
 /// Lorikeet's own registration with Microsoft, shared by everyone who uses the app. It isn't a secret:
 /// desktop apps can't keep one, so the sign-in is protected by the one-time code challenge instead.
 /// While this is empty, the sign-in window asks for an ID.
@@ -69,7 +71,7 @@ pub fn encode(s: &str) -> String {
         .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
         .collect()
 }
-fn decode(s: &str) -> String {
+pub fn decode(s: &str) -> String {
     let b = s.as_bytes();
     let (mut out, mut i) = (Vec::new(), 0);
     while i < b.len() {
@@ -96,7 +98,7 @@ pub fn is_app_id(s: &str) -> bool {
 }
 
 /// Prepares a sign-in and returns the page to open in the browser.
-pub fn start(client: &str, email: &str) -> Result<String, String> {
+pub fn start(client: &str, email: &str, contacts: bool) -> Result<String, String> {
     if !is_app_id(client) {
         return Err("The application ID looks like 1a2b3c4d-1a2b-1a2b-1a2b-1a2b3c4d5e6f.".into());
     }
@@ -110,7 +112,8 @@ pub fn start(client: &str, email: &str) -> Result<String, String> {
     let (verifier, state) = (random()?, random()?);
     let challenge = B64.encode(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()));
     let redirect = format!("http://localhost:{port}");
-    let scope = format!("openid email offline_access {MAIL} {GRAPH}");
+    let more = if contacts { format!(" {CONTACTS}") } else { String::new() };
+    let scope = format!("openid email offline_access {MAIL} {GRAPH}{more}");
     let hint = if email.is_empty() { "&prompt=select_account".into() } else { format!("&login_hint={}", encode(email)) };
     let url = format!(
         "{}/common/oauth2/v2.0/authorize?client_id={client}&response_type=code&response_mode=query&redirect_uri={}&scope={}\

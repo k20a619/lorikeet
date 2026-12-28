@@ -21,7 +21,7 @@ pub struct Head {
 }
 
 /// One header's unfolded value from a raw header block.
-fn raw_header(raw: &str, name: &str) -> String {
+pub fn raw_header(raw: &str, name: &str) -> String {
     let mut out: Option<String> = None;
     for line in raw.lines() {
         match &mut out {
@@ -64,6 +64,8 @@ pub struct Body {
     pub html: String,
     pub snippet: String,
     pub attachments: Vec<Attachment>,
+    /// "fail" when the mail service found that the sender's address isn't real.
+    pub auth: String,
 }
 
 pub fn head(raw: &[u8]) -> Head {
@@ -133,7 +135,8 @@ fn name_of(p: &MessagePart, index: usize) -> String {
 const MAX_INLINE_IMAGES: usize = 12 << 20;
 
 pub fn body(raw: &[u8]) -> Body {
-    let empty = Body { text: String::new(), html: String::new(), snippet: String::new(), attachments: vec![] };
+    let empty =
+        Body { text: String::new(), html: String::new(), snippet: String::new(), attachments: vec![], auth: String::new() };
     let Some(m) = MessageParser::default().parse(raw) else { return empty };
     // Only treat it as HTML when the sender wrote HTML; plain text gets the native view.
     let mut html = String::new();
@@ -160,7 +163,29 @@ pub fn body(raw: &[u8]) -> Body {
         attachments.push(Attachment { index, name: name_of(&p, index), mime, size: p.decoded_len() });
     }
     let snippet = snippet(&text);
-    Body { text, html, snippet, attachments }
+    let auth = if forged(&String::from_utf8_lossy(header_block(raw))) { "fail".into() } else { String::new() };
+    Body { text, html, snippet, attachments, auth }
+}
+
+/// Everything above the first empty line.
+pub fn header_block(raw: &[u8]) -> &[u8] {
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 2);
+    &raw[..end.or_else(|| raw.windows(2).position(|w| w == b"\n\n").map(|i| i + 1)).unwrap_or(raw.len())]
+}
+
+/// Whether the receiving mail service says the sender's domain didn't send this. Only the first result
+/// counts, because the ones below it were there when the message arrived and anyone can write them.
+fn forged(headers: &str) -> bool {
+    let result = raw_header(headers, "Authentication-Results").to_ascii_lowercase();
+    let says = |method: &str| {
+        result
+            .split(';')
+            .find_map(|p| p.trim().strip_prefix(method).map(|r| r.split([' ', '(']).next().unwrap_or("").to_string()))
+    };
+    match says("dmarc=") {
+        Some(r) => r == "fail",
+        None => says("spf=").is_some_and(|r| r == "fail") && says("dkim=").is_none_or(|r| r != "pass"),
+    }
 }
 
 pub fn attachment(raw: &[u8], index: usize) -> Option<(String, Vec<u8>)> {
@@ -168,6 +193,51 @@ pub fn attachment(raw: &[u8], index: usize) -> Option<(String, Vec<u8>)> {
     let p = m.attachments().nth(index)?;
     let data = if p.is_message() { p.raw_body().to_vec() } else { p.decoded().into_owned() };
     Some((name_of(&p, index), data))
+}
+
+/// What a draft carries besides its text.
+#[derive(Default)]
+pub struct Parts {
+    /// (name, data)
+    pub files: Vec<(String, Vec<u8>)>,
+    /// (id the text uses, name, data)
+    pub pictures: Vec<(String, String, Vec<u8>)>,
+}
+/// Reads an unfinished message back into something that can be edited.
+pub fn draft(raw: &[u8]) -> (crate::compose::Draft, Parts) {
+    let (mut d, mut parts) = (crate::compose::Draft::default(), Parts::default());
+    let Some(m) = MessageParser::default().parse(raw) else { return (d, parts) };
+    let people = |l: Option<mail_parser::AddressList>| {
+        let list = l.into_iter().flat_map(|l| {
+            l.mailboxes()
+                .map(|b| match (b.name(), b.address().unwrap_or_default()) {
+                    (Some(n), a) if !n.is_empty() => format!("\"{}\" <{a}>", n.replace(['"', '\\'], "")),
+                    (_, a) => a.to_string(),
+                })
+                .collect::<Vec<_>>()
+        });
+        list.collect::<Vec<_>>().join(", ")
+    };
+    (d.to, d.cc, d.bcc) = (people(m.to()), people(m.cc()), people(m.bcc()));
+    d.from = m.from().and_then(|l| l.mailboxes().next()).and_then(|b| b.address()).unwrap_or_default().to_string();
+    d.subject = m.subject().unwrap_or_default().trim().to_string();
+    let head = String::from_utf8_lossy(header_block(raw));
+    d.in_reply_to = ids(&raw_header(&head, "In-Reply-To")).into_iter().next().unwrap_or_default();
+    d.references = ids(&raw_header(&head, "References")).join(" ");
+    d.body = m.text_bodies().collect::<Vec<_>>().join("\n").replace("\r\n", "\n").trim_end().to_string();
+    if m.html_body().any(|p| p.is_content_type("text", "html")) {
+        d.html = m.html_bodies().collect::<Vec<_>>().join("<br>");
+    }
+    for (index, p) in m.attachments().enumerate() {
+        let data = if p.is_message() { p.raw_body().to_vec() } else { p.decoded().into_owned() };
+        let cid = p.content_id().unwrap_or_default().trim_matches(['<', '>']).to_string();
+        if !cid.is_empty() && d.html.contains(&format!("cid:{cid}")) {
+            parts.pictures.push((cid, name_of(&p, index), data));
+        } else {
+            parts.files.push((name_of(&p, index), data));
+        }
+    }
+    (d, parts)
 }
 
 fn snippet(text: &str) -> String {
@@ -244,6 +314,45 @@ List-Unsubscribe: <mailto:u@shop.com>,\r\n <https://shop.com/u?x=1>\r\nList-Unsu
         let (name, data) = attachment(MIXED, b.attachments[0].index).unwrap();
         assert_eq!(data, b"%PDF");
         assert_eq!(safe_name(&name), "_bill.pdf");
+    }
+
+    #[test]
+    fn notices_forged_senders() {
+        let f = |h: &str| body(format!("{h}From: a@bank.com\r\n\r\nhi").as_bytes()).auth == "fail";
+        assert!(f(
+            "Authentication-Results: mx.google.com;\r\n spf=pass x@y.com;\r\n dmarc=fail (p=NONE) header.from=bank.com\r\n"
+        ));
+        assert!(!f("Authentication-Results: mx.google.com; dkim=fail; spf=fail; dmarc=pass header.from=bank.com\r\n"));
+        assert!(f("Authentication-Results: mx; dkim=none; spf=fail (no) smtp.mailfrom=bank.com\r\n"));
+        assert!(!f("Authentication-Results: mx; dkim=pass; spf=fail\r\n"));
+        assert!(!f("Authentication-Results: mx; dmarc=pass\r\nAuthentication-Results: evil; dmarc=fail\r\n"));
+        assert!(!f(""), "nothing is said when the service checks nothing");
+        assert_eq!(header_block(b"A: b\r\nC: d\r\n\r\nbody"), b"A: b\r\nC: d\r\n");
+    }
+
+    #[test]
+    fn drafts_can_be_reopened() {
+        let d = crate::compose::Draft {
+            to: "Bo Lee <b@x.org>, c@x.org".into(),
+            bcc: "z@x.org".into(),
+            subject: "Half".into(),
+            body: "one\ntwo".into(),
+            html: "<p>one</p><p>two</p>".into(),
+            in_reply_to: "a@b".into(),
+            references: "r@b a@b".into(),
+            ..Default::default()
+        };
+        let raw = crate::compose::unfinished(&d, "Me", "me@x.org", "id@x.org").unwrap();
+        let (r, p) = draft(&raw);
+        assert_eq!((r.to.as_str(), r.bcc.as_str(), r.from.as_str()), ("\"Bo Lee\" <b@x.org>, c@x.org", "z@x.org", "me@x.org"));
+        assert_eq!(
+            (r.subject.as_str(), r.body.as_str(), r.in_reply_to.as_str(), r.references.as_str()),
+            ("Half", "one\ntwo", "a@b", "r@b a@b")
+        );
+        assert!(r.html.contains("<p>one</p>") && p.files.is_empty() && p.pictures.is_empty());
+        let (r, p) = draft(MIXED);
+        assert_eq!((p.pictures[0].0.as_str(), p.files[0].0.as_str()), ("pic@x", "../bill.pdf"));
+        assert!(r.html.contains("cid:pic@x"));
     }
 
     #[test]

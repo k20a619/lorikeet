@@ -183,6 +183,12 @@ pub struct PostFail {
 
 /// Sends one HTTPS request to a fixed service. `headers` holds complete lines.
 pub fn post(url: &str, headers: &str, body: &[u8]) -> std::result::Result<(u16, Vec<u8>), PostFail> {
+    request("POST", url, headers, body)
+}
+pub fn get(url: &str, headers: &str) -> std::result::Result<(u16, Vec<u8>), PostFail> {
+    request("GET", url, headers, b"")
+}
+fn request(how: &str, url: &str, headers: &str, body: &[u8]) -> std::result::Result<(u16, Vec<u8>), PostFail> {
     let fail = |sent: bool| move |e: Error| PostFail { sent, why: e.to_string() };
     let bad = || PostFail { sent: false, why: "bad address".into() };
     let (host, path) = url.strip_prefix("https://").and_then(|r| r.split_once('/')).ok_or_else(bad)?;
@@ -192,7 +198,7 @@ pub fn post(url: &str, headers: &str, body: &[u8]) -> std::result::Result<(u16, 
     };
     let mut s = open(name, port, Start::Tls, false).map_err(fail(false))?;
     let head = format!(
-        "POST /{path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mail\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        "{how} /{path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mail\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     s.write_all(head.as_bytes()).and_then(|_| s.flush()).map_err(fail(false))?;

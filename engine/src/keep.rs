@@ -61,7 +61,16 @@ pub fn choose(db: &Db, account: i64, keep: Option<&str>, files: Option<bool>) ->
 /// A later account may get the same number, and must not inherit these choices.
 pub fn forget(db: &Db, account: i64) {
     let id = account.to_string();
-    let _ = db.save_settings(&json!({"keep": with(db.setting("keep"), &id, Value::Null), "keepFiles": with(db.setting("keepFiles"), &id, Value::Null)}));
+    let mut values = json!({});
+    for key in ["keep", "keepFiles", "aliases", "signatures"] {
+        values[key] = with(db.setting(key), &id, Value::Null);
+    }
+    let mut rules = db.setting("rules");
+    if let Some(r) = rules.as_array_mut() {
+        r.retain(|r| r["account"].as_i64() != Some(account));
+        values["rules"] = rules;
+    }
+    let _ = db.save_settings(&values);
     sweep(account, &HashSet::new());
 }
 fn with(old: Value, id: &str, v: Value) -> Value {

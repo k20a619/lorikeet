@@ -126,6 +126,14 @@ CREATE TABLE IF NOT EXISTS op_items(
 CREATE INDEX IF NOT EXISTS op_items_op ON op_items(op_id);
 CREATE INDEX IF NOT EXISTS op_items_folder ON op_items(folder_id);
 CREATE TABLE IF NOT EXISTS snoozed(conv INTEGER PRIMARY KEY, until INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pinned(conv INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS muted(conv INTEGER PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS conv_gone AFTER DELETE ON messages
+  WHEN NOT EXISTS (SELECT 1 FROM messages WHERE conv = old.conv)
+  BEGIN DELETE FROM pinned WHERE conv = old.conv; DELETE FROM muted WHERE conv = old.conv; END;
+CREATE TABLE IF NOT EXISTS stale_drafts(
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, message_id TEXT NOT NULL,
+  PRIMARY KEY(account_id, message_id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS outbox(
   id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   state TEXT NOT NULL, due INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, draft TEXT NOT NULL,
@@ -149,7 +157,10 @@ ALTER TABLE accounts ADD COLUMN smtp_port INTEGER NOT NULL DEFAULT 465;
 ALTER TABLE accounts ADD COLUMN starttls INTEGER NOT NULL DEFAULT 0;";
 
 pub(crate) const ROW: &str = "m.id, m.subject, m.from_name, m.from_addr, m.recipients, m.date, m.seen, \
-m.flagged, m.snippet, m.has_files, m.account_id, m.conv, m.bulk, m.unsubscribe <> ''";
+m.flagged, m.snippet, m.has_files, m.account_id, m.conv, m.bulk, m.unsubscribe <> '', \
+EXISTS(SELECT 1 FROM pinned WHERE conv = m.conv), EXISTS(SELECT 1 FROM muted WHERE conv = m.conv)";
+/// How many columns that is, for what is read after them.
+pub(crate) const ROW_LEN: usize = 16;
 
 pub(crate) fn row_json(r: &Row) -> Result<Json> {
     Ok(json!({
@@ -160,6 +171,7 @@ pub(crate) fn row_json(r: &Row) -> Result<Json> {
         "snippet": r.get::<_, String>(8)?, "hasFiles": r.get::<_, bool>(9)?,
         "account": r.get::<_, i64>(10)?, "conv": r.get::<_, i64>(11)?,
         "bulk": r.get::<_, bool>(12)?, "canUnsubscribe": r.get::<_, bool>(13)?,
+        "pinned": r.get::<_, bool>(14)?, "muted": r.get::<_, bool>(15)?,
     }))
 }
 
@@ -192,6 +204,14 @@ impl Db {
                 "BEGIN; ALTER TABLE accounts ADD COLUMN smtp_starttls INTEGER;
                  ALTER TABLE accounts ADD COLUMN login TEXT NOT NULL DEFAULT ''; COMMIT;",
             )?;
+        }
+        // Added in 0.12.0: the draft's copy on the server, what was in it, and who the mail service says sent a message.
+        for (table, column) in [("outbox", "remote"), ("outbox", "synced"), ("bodies", "auth")] {
+            let has: bool =
+                w.query_row("SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2", [table, column], |r| r.get(0))?;
+            if !has {
+                w.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"))?;
+            }
         }
         Ok(Db { write: Mutex::new(w), read: Mutex::new(open(path)?), sizes: Mutex::new(open(path)?) })
     }
@@ -288,7 +308,7 @@ impl Db {
     pub fn folders_json(&self) -> Result<Json> {
         let c = self.r();
         let mut s = c.prepare_cached(
-            "SELECT f.id, f.account_id, f.name, f.role, COALESCE(u.n, 0)
+            "SELECT f.id, f.account_id, f.name, f.role, COALESCE(u.n, 0), f.path
              FROM folders f LEFT JOIN (
                SELECT p.folder_id, COUNT(*) AS n FROM messages m
                JOIN placements p ON p.message_id = m.id WHERE m.seen = 0 GROUP BY p.folder_id
@@ -301,7 +321,7 @@ impl Db {
             .query_map([], |r| {
                 Ok(json!({"id": r.get::<_, i64>(0)?, "account": r.get::<_, i64>(1)?,
                     "name": r.get::<_, String>(2)?, "role": r.get::<_, String>(3)?,
-                    "unread": r.get::<_, i64>(4)?}))
+                    "unread": r.get::<_, i64>(4)?, "path": r.get::<_, String>(5)?}))
             })?
             .collect::<Result<_>>()?;
         Ok(Json::Array(v))
@@ -405,7 +425,7 @@ impl Db {
                         for (name, addr) in crate::compose::addresses(&h.to).unwrap_or_default() {
                             meet(&t, &name, &addr, 1, 0)?;
                         }
-                    } else if !h.bulk && !matches!(role.as_str(), "spam" | "trash") {
+                    } else if !h.bulk && !matches!(role.as_str(), "spam" | "trash" | "drafts") {
                         meet(&t, &h.from_name, &h.from_addr, 0, 1)?;
                     }
                     t.prepare_cached(
@@ -579,8 +599,8 @@ impl Db {
                 .optional()?;
             let Some((subject, sender, to)) = head else { continue };
             let files = serde_json::to_string(&b.attachments).unwrap_or_else(|_| "[]".into());
-            t.prepare_cached("INSERT OR REPLACE INTO bodies(message_id, text, html, files) VALUES(?1,?2,?3,?4)")?
-                .execute(params![id, b.text, b.html, files])?;
+            t.prepare_cached("INSERT OR REPLACE INTO bodies(message_id, text, html, files, auth) VALUES(?1,?2,?3,?4,?5)")?
+                .execute(params![id, b.text, b.html, files, b.auth])?;
             t.prepare_cached("UPDATE messages SET has_body = 1, snippet = ?2, has_files = ?3 WHERE id = ?1")?
                 .execute(params![id, b.snippet, !b.attachments.is_empty()])?;
             t.prepare_cached("DELETE FROM search WHERE rowid = ?1")?.execute([id])?;
@@ -604,12 +624,13 @@ impl Db {
         let head =
             c.prepare_cached(&format!("SELECT {ROW} FROM messages m WHERE m.id = ?1"))?.query_row([id], row_json).optional()?;
         let Some(mut m) = head else { return Ok(None) };
-        let body: Option<(String, String, String)> = c
-            .prepare_cached("SELECT text, html, files FROM bodies WHERE message_id = ?1")?
-            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        let body: Option<(String, String, String, String)> = c
+            .prepare_cached("SELECT text, html, files, auth FROM bodies WHERE message_id = ?1")?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .optional()?;
         m["ready"] = json!(body.is_some());
-        if let Some((text, html, files)) = body {
+        if let Some((text, html, files, auth)) = body {
+            m["auth"] = json!(auth);
             m["text"] = json!(text);
             m["html"] = json!(html);
             m["files"] = serde_json::from_str(&files).unwrap_or(json!([]));
@@ -652,7 +673,10 @@ fn conversation(t: &Connection, account: i64, id: i64, m: &Incoming) -> Result<i
     for old in found.into_iter().filter(|c| *c != conv) {
         t.prepare_cached("UPDATE messages SET conv = ?2 WHERE conv = ?1")?.execute([old, conv])?;
         t.prepare_cached("UPDATE thread_ids SET conv = ?2 WHERE conv = ?1")?.execute([old, conv])?;
-        t.prepare_cached("UPDATE OR IGNORE snoozed SET conv = ?2 WHERE conv = ?1")?.execute([old, conv])?;
+        for table in ["snoozed", "pinned", "muted"] {
+            t.prepare_cached(&format!("UPDATE OR IGNORE {table} SET conv = ?2 WHERE conv = ?1"))?.execute([old, conv])?;
+            t.prepare_cached(&format!("DELETE FROM {table} WHERE conv = ?1"))?.execute([old])?;
+        }
     }
     for k in &keys {
         t.prepare_cached("INSERT OR IGNORE INTO thread_ids(account_id, ref, conv) VALUES(?1, ?2, ?3)")?
@@ -800,7 +824,13 @@ pub(crate) mod tests {
         let last = &p1[1];
         let p2 = d.list(&q(Some((last["date"].as_i64().unwrap(), last["id"].as_i64().unwrap())))).unwrap();
         assert_eq!(p2[0]["subject"], "Invoice 3");
-        let b = Body { text: "the café opens".into(), html: String::new(), snippet: "s".into(), attachments: vec![] };
+        let b = Body {
+            text: "the café opens".into(),
+            html: String::new(),
+            snippet: "s".into(),
+            attachments: vec![],
+            auth: String::new(),
+        };
         d.save_bodies(&[(ids[0], b)]).unwrap();
         assert_eq!(d.search("cafe inv", 5).unwrap().len(), 1);
         assert_eq!(d.search("from:bob subject:invoice", 9).unwrap().len(), 5);

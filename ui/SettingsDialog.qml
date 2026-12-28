@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls as QQC2
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
@@ -18,6 +19,7 @@ QQC2.Dialog {
     readonly property var pages: [
         {id: "mail", name: qsTr("Mail"), icon: "mail-read"},
         {id: "notifications", name: qsTr("Notifications"), icon: "notifications"},
+        {id: "rules", name: qsTr("Rules"), icon: "view-filter"},
         {id: "accounts", name: qsTr("Accounts"), icon: "user-identity"},
         {id: "writing", name: qsTr("Writing"), icon: "document-edit"},
         {id: "folders", name: qsTr("Folders"), icon: "folder"},
@@ -29,6 +31,8 @@ QQC2.Dialog {
         templates = JSON.parse(JSON.stringify(s.templates ?? []))
         removed = null
         askModels()
+        ruleList.start()
+        told = ""
         if (page) menu.currentIndex = pages.findIndex(p => p.id === page)
         pickAccount(Mail.accounts.find(a => a.id === id)?.id ?? Mail.accounts[0]?.id ?? -1)
         open()
@@ -59,6 +63,7 @@ QQC2.Dialog {
             model.currentIndex = e ? 0 : Math.max(0, list.indexOf(s.aiModel ?? "") + 1)
         })
     }
+    function setQuiet(values) { set("quietHours", Object.assign({}, s.quietHours ?? {}, values)) }
     function set(key, value) { Mail.saveSettings({[key]: value}) }
     function pickAccount(id) {
         flush()
@@ -68,6 +73,35 @@ QQC2.Dialog {
         person.text = chosen?.name ?? ""
         signature.text = s.signatures?.[id] ?? ""
         signature.dirty = false
+        aliases = JSON.parse(JSON.stringify(s.aliases?.[id] ?? []))
+        told = ""
+    }
+    // ---- other addresses of the chosen account
+    property var aliases: []
+    function saveAliases() {
+        const good = aliases.map(a => ({name: a.name.trim(), addr: a.addr.trim()})).filter(a => /^[^\s<>,;"]+@[^\s<>,;"]+\.[^\s<>,;"]+$/.test(a.addr))
+        if (chosen && JSON.stringify(good) !== JSON.stringify(s.aliases?.[accountId] ?? [])) set("aliases", Object.assign({}, s.aliases ?? {}, {[accountId]: good}))
+    }
+    function removeAlias(i) { aliases = aliases.filter((a, n) => n !== i); saveAliases() }
+    // ---- contacts from elsewhere
+    property string told: ""
+    property bool fetching: false
+    function brought(r, e) { fetching = false; told = e || (r.new === 1 ? qsTr("1 new contact added.") : qsTr("%1 new contacts added.").arg(r.new)) }
+    function outlookContacts() {
+        const id = accountId
+        fetching = true
+        told = qsTr("Asking Microsoft…")
+        Mail.call("outlook_contacts", {account: id}, (r, e) => {
+            if (e || !r.url) { brought(r, e); return }
+            told = qsTr("Allow it in your browser, then come back here.")
+            Mail.openLink(r.url)
+            Mail.call("outlook_contacts", {account: id, finish: true}, brought)
+        })
+    }
+    FileDialog {
+        id: contactFile
+        nameFilters: [qsTr("Contacts (*.vcf *.vcard)"), qsTr("All files (*)")]
+        onAccepted: { root.fetching = true; Mail.call("import_contacts", {path: Mail.localPath(selectedFile)}, root.brought) }
     }
     // Text is saved when you leave the box, switch account or close the window.
     function flush() {
@@ -95,7 +129,7 @@ QQC2.Dialog {
         const first = templates.findIndex(o => o.name.toLowerCase() === t.name.toLowerCase())
         return first < i ? qsTr("Another template is already called %1, so typing ;%1 inserts that one.").arg(t.name) : ""
     }
-    onAboutToHide: { flush(); saveTemplates() }
+    onAboutToHide: { flush(); saveTemplates(); saveAliases(); ruleList.save() }
     // Accounts can come and go while this is open.
     Connections {
         target: Mail
@@ -226,6 +260,24 @@ QQC2.Dialog {
                     note: qsTr("Senders can then see when and where you open their mail.")
                     Toggle { key: "alwaysImages"; Accessible.name: qsTr("Always show online images") }
                 }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: (root.s.imagesFrom ?? []).length > 0 && !root.s.alwaysImages
+                    QQC2.Label { text: qsTr("Always show images from") }
+                    PeopleList { key: "imagesFrom" }
+                }
+                Choice {
+                    title: qsTr("Language")
+                    QQC2.ComboBox {
+                        objectName: "languagePick"
+                        readonly property var all: Mail.languages()
+                        readonly property int now: all.findIndex(l => l.id === root.s.language) + 1
+                        Accessible.name: qsTr("Language") + ", " + displayText
+                        model: [qsTr("Same as the desktop")].concat(all.map(l => l.name))
+                        currentIndex: now
+                        onActivated: i => { Mail.setLanguage(i > 0 ? all[i - 1].id : ""); currentIndex = Qt.binding(() => now) }
+                    }
+                }
                 Choice {
                     title: qsTr("Time to change your mind")
                     note: qsTr("How long sending, archiving and deleting can be undone.")
@@ -261,6 +313,49 @@ QQC2.Dialog {
                     Toggle { key: "notifyPeopleOnly"; enabled: notify.checked; Accessible.name: qsTr("Only mail from people") }
                 }
                 Choice {
+                    title: qsTr("Only from people I choose")
+                    Toggle { id: chosenOnly; key: "notifyChosenOnly"; enabled: notify.checked; Accessible.name: qsTr("Only from people I choose") }
+                }
+                PeopleList {
+                    visible: chosenOnly.checked && notify.checked
+                    key: "notifyFrom"
+                    empty: qsTr("Nobody is chosen yet, so new mail stays quiet.")
+                    adding: qsTr("Address, or @example.com for everyone there")
+                }
+                Choice {
+                    title: qsTr("Quiet hours")
+                    note: qsTr("Mail still arrives, but nothing pops up.")
+                    QQC2.Switch {
+                        id: quietOn
+                        objectName: "quietHours"
+                        Accessible.name: qsTr("Quiet hours")
+                        checked: root.s.quietHours?.on ?? false
+                        onToggled: { root.setQuiet({on: checked}); checked = Qt.binding(() => root.s.quietHours?.on ?? false) }
+                    }
+                }
+                RowLayout {
+                    visible: quietOn.checked
+                    component Hour: QQC2.ComboBox {
+                        property string part
+                        property int standard
+                        property string label
+                        readonly property int now: Math.round((root.s.quietHours?.[part] ?? standard) / 30)
+                        Accessible.name: label + ", " + displayText
+                        model: Array.from({length: 48}, (x, i) => new Date(2000, 0, 1, Math.floor(i / 2), i % 2 * 30).toLocaleTimeString(Qt.locale(), Locale.ShortFormat))
+                        currentIndex: now
+                        onActivated: i => { root.setQuiet({[part]: i * 30}); currentIndex = Qt.binding(() => now) }
+                    }
+                    QQC2.Label { text: qsTr("From") }
+                    Hour { part: "from"; standard: 1320; label: qsTr("Quiet from") }
+                    QQC2.Label { text: qsTr("to") }
+                    Hour { part: "to"; standard: 420; label: qsTr("Quiet until") }
+                }
+                Choice {
+                    title: qsTr("Icon in the system tray")
+                    note: qsTr("Shows how many unread messages there are, also when this window is closed.")
+                    Toggle { key: "tray"; standard: true; Accessible.name: qsTr("Icon in the system tray") }
+                }
+                Choice {
                     title: qsTr("Show sender and subject")
                     note: qsTr("Turn this off to keep them private when others can see your screen.")
                     Toggle { key: "notifyPreview"; standard: true; enabled: notify.checked; Accessible.name: qsTr("Show sender and subject") }
@@ -285,6 +380,11 @@ QQC2.Dialog {
                         }
                     }
                 }
+            }
+            Page {
+                RuleList { id: ruleList; Layout.fillWidth: true }
+                Title { text: qsTr("Blocked senders") }
+                PeopleList { key: "blocked"; empty: qsTr("Nobody is blocked. Mail from people you block goes straight to Spam."); adding: qsTr("Address, or @example.com for everyone there") }
             }
             Page {
                 RowLayout {
@@ -331,6 +431,25 @@ QQC2.Dialog {
                         onActiveFocusChanged: if (!activeFocus) root.flush()
                     }
                 }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: !!root.chosen
+                    QQC2.Label { text: qsTr("Other addresses you can send from") }
+                    Quiet { font: Kirigami.Theme.smallFont; text: qsTr("For addresses your mail service already lets you use. They appear under From while writing.") }
+                    Repeater {
+                        model: root.aliases
+                        RowLayout {
+                            id: alias
+                            required property var modelData
+                            required property int index
+                            Layout.fillWidth: true
+                            TextBox { objectName: "aliasAddr"; label: qsTr("Address"); placeholderText: label; Layout.fillWidth: true; text: alias.modelData.addr; onTextEdited: root.aliases[alias.index].addr = text; onEditingFinished: root.saveAliases() }
+                            TextBox { label: qsTr("Name, if different"); placeholderText: label; Layout.fillWidth: true; text: alias.modelData.name; onTextEdited: root.aliases[alias.index].name = text; onEditingFinished: root.saveAliases() }
+                            QQC2.ToolButton { icon.name: "edit-delete"; display: QQC2.AbstractButton.IconOnly; text: qsTr("Remove address"); onClicked: root.removeAlias(alias.index); QQC2.ToolTip.visible: hovered; QQC2.ToolTip.text: text }
+                        }
+                    }
+                    QQC2.Button { objectName: "addAlias"; icon.name: "list-add"; text: qsTr("Add address"); onClicked: root.aliases = root.aliases.concat([{name: "", addr: ""}]) }
+                }
                 Choice {
                     visible: !!root.chosen
                     title: qsTr("Keep on this PC")
@@ -364,6 +483,13 @@ QQC2.Dialog {
                     text: root.storeText()
                     Timer { interval: 3000; repeat: true; running: root.visible && parent.visible; onTriggered: root.count() }
                 }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
+                    QQC2.Button { visible: root.chosen?.kind === "outlook"; enabled: !root.fetching; icon.name: "view-pim-contacts"; text: qsTr("Get my Outlook contacts"); onClicked: root.outlookContacts() }
+                    QQC2.Button { enabled: !root.fetching; icon.name: "document-import"; text: qsTr("Import contacts from a file…"); onClicked: contactFile.open() }
+                }
+                Quiet { visible: text !== ""; text: root.told }
                 RowLayout {
                     visible: !!root.chosen
                     QQC2.Button { icon.name: "unlock"; text: qsTr("Sign in again"); onClicked: root.host.signInAgain(root.chosen.email) }
@@ -376,6 +502,11 @@ QQC2.Dialog {
                     note: qsTr("Replies always use the account that got the mail.")
                     visible: Mail.accounts.length > 1
                     Pick { label: qsTr("Send new messages from"); key: "defaultAccount"; values: Mail.accounts.map(a => a.id); model: Mail.accounts.map(a => a.email) }
+                }
+                Choice {
+                    title: qsTr("Keep drafts on the mail server too")
+                    note: qsTr("So you can finish a message on another device.")
+                    Toggle { key: "syncDrafts"; standard: true; Accessible.name: qsTr("Keep drafts on the mail server too") }
                 }
                 Quiet { text: qsTr("Signatures are set for each account, under Accounts.") }
 
@@ -503,6 +634,16 @@ QQC2.Dialog {
                         Kirigami.Heading { text: Qt.application.displayName || "Lorikeet" }
                         QQC2.Label { text: qsTr("Version %1").arg(Mail.version()) }
                     }
+                }
+                Choice {
+                    title: qsTr("Tell me about new versions")
+                    note: qsTr("Asks GitHub once a day. Nothing about you or your mail is sent.")
+                    Toggle { key: "updates"; standard: true; Accessible.name: qsTr("Tell me about new versions") }
+                }
+                RowLayout {
+                    visible: !!Mail.update.version
+                    QQC2.Label { Layout.fillWidth: true; text: qsTr("Lorikeet %1 is out.").arg(Mail.update.version ?? "") }
+                    QQC2.Button { text: qsTr("See what's new"); onClicked: Mail.openLink(Mail.update.url) }
                 }
                 QQC2.Label { Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.7; text: qsTr("Your mail is kept on this PC. Passwords and sign-ins are kept in your KDE wallet.") }
             }

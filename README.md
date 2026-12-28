@@ -37,16 +37,27 @@ The files are also on the [releases page](https://github.com/k20a619/lorikeet/re
 
 - Push mail with desktop notifications, even while the window is closed
 - One inbox for all accounts, with conversations and filters for people, newsletters, unread and starred mail
-- Full-text search
+- Full-text search, with searches you can save
+- Pinned and muted conversations, and dragging mail onto folders
 - Double-click a message to open it in its own window
 - A limit per account on how much mail stays on the PC, with or without attachments
 - Archive, delete, move, star and snooze, with undo. Changes made offline are sent later.
 - Formatting, inline pictures, templates, signatures, undo send, send later and no-reply reminders
 - Keyboard shortcuts throughout. Ctrl+K lists every command.
+- Rules for new mail, and blocked senders. Rules run only while the PC is on.
+- Attachments open in your other apps. Images and text files have a preview, and files that could run are only saved.
+- Calendar invitations: see the event, answer it and pass it to your calendar app
+- Warnings about forged senders and links that open a different site than they show
+- Printing, saving as PDF, and importing or exporting `.eml` files
+- Sending from your other addresses, and drafts kept on the mail server
+- Quiet hours, notifications from chosen people, and a tray icon with the unread count
+- Contacts from Outlook or a `.vcf` file
 - One-click unsubscribe
 - Optional summaries, drafts and rewriting from a local [Ollama](https://ollama.com) model
 
-There is no calendar, PGP or mail rules.
+The window is available in English, German, French and Spanish. Some messages from the mail service are English only.
+
+There is no built-in calendar and no PGP.
 
 ## Adding an account
 
@@ -59,6 +70,7 @@ There is no calendar, PGP or mail rules.
 ## Privacy
 
 - There is no telemetry and no Lorikeet server. The app connects to your mail providers.
+- Once a day it asks GitHub for the newest version number. You can turn that off in Settings, under About.
 - Passwords and sign-in tokens are kept in KDE Wallet, or another Secret Service wallet.
 - Mail is stored unencrypted in `~/.local/share/lorikeet`. Use disk encryption if that matters to you.
 - Scripts in messages never run. Remote images stay blocked until you allow them.
@@ -100,6 +112,8 @@ python3 tests/integration.py
 ```
 
 Pass part of a scenario's name, such as `sending`, to run only that one.
+
+After changing text in the window, run `ui/i18n/update.sh` and translate what it reports as unfinished.
 
 ## License
 

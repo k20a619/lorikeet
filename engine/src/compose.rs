@@ -1,5 +1,5 @@
 //! Builds outgoing messages, replies and forwards.
-use mail_builder::{mime::MimePart, MessageBuilder};
+use mail_builder::{headers::content_type::ContentType, mime::MimePart, MessageBuilder};
 use mail_parser::HeaderForm;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -10,6 +10,8 @@ pub const MAX_FILES: u64 = 18 << 20; // Gmail allows 25 MB after encoding
 #[serde(default, rename_all = "camelCase")]
 pub struct Draft {
     pub account: i64,
+    /// One of the account's other addresses to send from. Empty means its own.
+    pub from: String,
     pub to: String,
     pub cc: String,
     pub bcc: String,
@@ -25,6 +27,8 @@ pub struct Draft {
     pub files: Vec<String>,
     /// Days to wait for an answer before a reminder; 0 means no reminder.
     pub remind_days: i64,
+    /// An answer to an invitation, in the calendar format other mail apps read.
+    pub calendar: String,
 }
 
 pub fn addresses(s: &str) -> Result<Vec<(String, String)>, String> {
@@ -65,6 +69,16 @@ pub struct Ready {
     pub raw: Vec<u8>,
 }
 
+/// A new Message-ID for mail from this address.
+pub fn new_id(from: &str) -> Result<String, String> {
+    let mut seed = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut seed))
+        .map_err(|e| e.to_string())?;
+    let domain = from.rsplit('@').next().unwrap_or("localhost");
+    Ok(format!("{}@{domain}", seed.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+}
+
 pub fn build(d: &Draft, from_name: &str, from: &str) -> Result<Ready, String> {
     let (to, cc, bcc) = (addresses(&d.to)?, addresses(&d.cc)?, addresses(&d.bcc)?);
     let mut recipients: Vec<String> = Vec::new();
@@ -76,16 +90,27 @@ pub fn build(d: &Draft, from_name: &str, from: &str) -> Result<Ready, String> {
     if recipients.is_empty() {
         return Err("Add at least one recipient.".into());
     }
-    let mut seed = [0u8; 16];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut seed))
-        .map_err(|e| e.to_string())?;
-    let domain = from.rsplit('@').next().unwrap_or("localhost");
-    let message_id = format!("{}@{domain}", seed.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let message_id = new_id(from)?;
+    let raw = write(d, from_name, from, &message_id, to, cc)?;
+    Ok(Ready { recipients, message_id, raw })
+}
+
+/// An unfinished message for the server's Drafts folder. Half-typed addresses are left out.
+pub fn unfinished(d: &Draft, from_name: &str, from: &str, message_id: &str) -> Result<Vec<u8>, String> {
+    let known = |s: &str| {
+        addresses(s).unwrap_or_else(|_| s.split([',', ';']).filter_map(|p| addresses(p).ok()).flatten().collect::<Vec<_>>())
+    };
+    let raw = write(d, from_name, from, message_id, known(&d.to), known(&d.cc))?;
+    let bcc: Vec<String> = known(&d.bcc).into_iter().map(|a| a.1).collect();
+    with_bcc(&raw, &bcc.join(", "))
+}
+
+type People = Vec<(String, String)>;
+fn write(d: &Draft, from_name: &str, from: &str, message_id: &str, to: People, cc: People) -> Result<Vec<u8>, String> {
     let one_line = |s: &str| s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
     let mut m = MessageBuilder::new()
         .from((one_line(from_name), from.to_string()))
-        .message_id(message_id.clone())
+        .message_id(message_id.to_string())
         .subject(one_line(d.subject.trim()));
     let text = plain(&if d.quote.is_empty() { d.body.clone() } else { format!("{}\n\n{}", d.body.trim_end(), d.quote) });
     let mut html = page(d);
@@ -124,7 +149,11 @@ pub fn build(d: &Draft, from_name: &str, from: &str) -> Result<Ready, String> {
         shown.insert(0, body);
         body = MimePart::new("multipart/related", shown);
     }
-    body = MimePart::new("multipart/alternative", vec![MimePart::new("text/plain", text), body]);
+    let mut versions = vec![MimePart::new("text/plain", text), body];
+    if !d.calendar.is_empty() {
+        versions.push(MimePart::new(ContentType::new("text/calendar").attribute("method", "REPLY"), d.calendar.as_str()));
+    }
+    body = MimePart::new("multipart/alternative", versions);
     if !d.files.is_empty() {
         let mut parts = vec![body];
         for f in &d.files {
@@ -134,8 +163,7 @@ pub fn build(d: &Draft, from_name: &str, from: &str) -> Result<Ready, String> {
         body = MimePart::new("multipart/mixed", parts);
     }
     m = m.body(body);
-    let raw = m.write_to_vec().map_err(|e| e.to_string())?;
-    Ok(Ready { recipients, message_id, raw })
+    m.write_to_vec().map_err(|e| e.to_string())
 }
 
 /// For services that read the recipients from the message itself. They remove this line before delivery.
@@ -208,7 +236,7 @@ pub fn is_picture(path: &str) -> bool {
     mime_type(path).starts_with("image/")
 }
 
-fn mime_type(name: &str) -> &'static str {
+pub fn mime_type(name: &str) -> &'static str {
     match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
         "pdf" => "application/pdf",
         "png" => "image/png",
@@ -368,6 +396,16 @@ mod tests {
         assert_eq!(r.recipients, ["bob@x.org", "secret@z.org"]);
         assert!(!t.contains("secret@z.org") && !t.contains("\nX-Evil"), "{t}");
         assert!(t.contains("In-Reply-To: <a@b>") && t.contains("<r@b>"), "{t}");
+    }
+    #[test]
+    fn unfinished_messages_keep_what_is_known() {
+        let d = Draft { to: "bob@x.org, sa".into(), bcc: "z@x.org".into(), subject: "Half".into(), ..Default::default() };
+        let t = String::from_utf8(unfinished(&d, "Me", "me@x.org", "id@x.org").unwrap()).unwrap();
+        assert!(t.contains("bob@x.org") && t.contains("Bcc: <z@x.org>") && t.contains("Message-ID: <id@x.org>"), "{t}");
+        assert!(unfinished(&Draft::default(), "", "me@x.org", "id@x.org").is_ok());
+        let d = Draft { to: "b@x.org".into(), calendar: "BEGIN:VCALENDAR".into(), ..Default::default() };
+        let t = String::from_utf8(build(&d, "Me", "me@x.org").unwrap().raw).unwrap();
+        assert!(t.contains("text/calendar; method=\"REPLY\"") || t.contains("text/calendar; method=REPLY"), "{t}");
     }
     #[test]
     fn formatted_text_and_the_earlier_message_go_out_together() {

@@ -13,6 +13,14 @@
     <file>SettingsDialog.qml</file>
     <file>FolderMenu.qml</file>
     <file>ListRow.qml</file>
+    <file>FindBar.qml</file>
+    <file>InviteCard.qml</file>
+    <file>MailTools.qml</file>
+    <file>RuleList.qml</file>
+    <file>PeopleList.qml</file>
+    <file>i18n/de.qm</file>
+    <file>i18n/es.qm</file>
+    <file>i18n/fr.qm</file>
     <file>TextBox.qml</file>
     <file>TextPad.qml</file>
     <file>MainButton.qml</file>

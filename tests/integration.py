@@ -438,6 +438,7 @@ class Microsoft:
 
     def __init__(self, server, user):
         self.server, self.user, self.valid, self.refresh, self.n = server, user, {}, "", 0
+        self.asked, self.contacts_allowed = [], False
         self.got, self.renewals, self.ended, self.busy, self.challenge, self.mailbox_off = [], 0, False, False, "", False
         Outgoing()  # makes the certificate
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -450,6 +451,17 @@ class Microsoft:
                 code, out = me.tokens(dict(urllib.parse.parse_qsl(body.decode()))) if self.path.endswith("/token") else me.send(self.headers, body)
                 raw = json.dumps(out).encode()
                 self.send_response(code)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                me.asked.append(self.path)
+                fine = me.valid.get(self.headers["Authorization"].removeprefix("Bearer ")) == "contacts"
+                page = [{"displayName": "Zoe Adler", "emailAddresses": [{"address": "Zoe@adler.example"}]}, {"displayName": "No Mail", "emailAddresses": []}]
+                more = {"@odata.nextLink": f"https://127.0.0.1:{me.web.server_port}/v1.0/me/contacts?$skip=2"}
+                raw = json.dumps(dict({"value": page}, **more) if "skip" not in self.path else {"value": [{"displayName": "Yan", "emailAddresses": [{"address": "yan@x.example"}]}]}).encode()
+                self.send_response(200 if fine else 403)
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
@@ -509,9 +521,11 @@ class Microsoft:
                 return 503, {}
             if self.ended or q["refresh_token"] != self.refresh:
                 return 400, {"error": "invalid_grant", "error_description": "AADSTS700082: expired"}
+        if "Contacts" in q["scope"] and not self.contacts_allowed:
+            return 400, {"error": "invalid_grant", "error_description": "AADSTS65001: no consent"}
         self.n += 1
         self.refresh = f"refresh-{self.n}"
-        self.valid[f"access-{self.n}"] = "graph" if "graph" in q["scope"] else "mail"
+        self.valid[f"access-{self.n}"] = "contacts" if "Contacts" in q["scope"] else "graph" if "graph" in q["scope"] else "mail"
         who = base64.urlsafe_b64encode(json.dumps({"email": self.user}).encode()).rstrip(b"=").decode()
         return 200, {"access_token": f"access-{self.n}", "refresh_token": self.refresh, "expires_in": 3600, "id_token": f"x.{who}.y"}
 
@@ -579,6 +593,19 @@ def outlook(server):
     m = ms.got[0]
     assert m["Subject"] == "Via Graph" and m["To"].addresses[0].addr_spec == "bob@example.com" and "hidden@example.com" in m["Bcc"], m
     e.until("the outbox is empty", lambda: not e.ok("list", folder=-3), 10)
+
+    url = e.ok("outlook_contacts", account=account)["url"]
+    q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+    assert "Contacts.Read" in q["scope"] and q["login_hint"] == user, "reading contacts is asked for separately"
+    ms.challenge = q["code_challenge"]
+    with cf.ThreadPoolExecutor() as ex:
+        r = ex.submit(e.ask, "outlook_contacts", account=account, finish=True)
+        time.sleep(0.2)
+        ms.contacts_allowed = True
+        urllib.request.urlopen(f"{q['redirect_uri']}/?code=good%2Fcode&state={q['state']}", timeout=5).read()
+        assert r.result(20)["ok"] == {"count": 2, "new": 2}, r.result()
+    assert e.ok("contacts", typed="zoe") == [{"addr": "zoe@adler.example", "name": "Zoe Adler"}] and e.ok("contacts", typed="yan")
+    assert e.ok("outlook_contacts", account=account)["new"] == 0, "the second time needs no browser"
 
     e.stop()
     ms.valid.clear()
@@ -964,6 +991,63 @@ def window(server):
     return "; ".join(s for s in said if not s.startswith("BLOCKED"))
 
 
+def window_new(server):
+    """The newer parts of the window, in a process of its own."""
+    user, now = "new@test.local", time.time()
+    box = server.box(user)
+    box.create("Receipts")
+    names = [("Lena Ortiz", f"Note {i}") for i in range(5)] + [("Priya Nair", "Chatter")]
+    for i, (who, what) in enumerate(names):
+        append(box, mail(what, "Nothing special.", now - 9000 - i * 60).replace(b"Test Sender <sender@", f"{who} <{who.split()[0].lower()}@".encode()), when=now - 9000 - i * 60, flags=r"(\Seen)")
+    append(box, mail("Plain words", "A needle here.\r\n" + "Another line of text.\r\n" * 80 + "The second Needle.", now - 8000), when=now - 8000, flags=r"(\Seen)")
+    from email.message import EmailMessage
+    m = EmailMessage()
+    m["Subject"], m["From"], m["To"], m["Message-ID"], m["Date"] = "Files for you", "Sam Okafor <sam@example.com>", user, "<files@x>", email.utils.formatdate(now - 100)
+    m.set_content("paint")
+    m.add_alternative("<h2>Paint colours</h2><p>The paint is dry. More paint is coming.</p>", subtype="html")
+    m.add_attachment("remember the milk", filename="notes.txt", cte="base64")
+    import struct
+    import zlib
+    chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 300, 200, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + b"\x00\x66\xcc" * 300) * 200)) + chunk(b"IEND", b"")
+    m.add_attachment(png, maintype="image", subtype="png", filename="sky.png")
+    m.add_attachment(b"#!/bin/sh\necho hi\n", maintype="application", subtype="x-sh", filename="setup.sh")
+    append(box, m.as_bytes(policy=email.policy.SMTP), when=now - 100)
+    bad = mail("Your account is locked", html="<p>Sign in: <a href='https://evil.example/login'>www.mybank.com</a> or <a href='https://example.org/ok'>example.org</a></p>", when=now - 200)
+    append(box, b"Authentication-Results: mx.test.local; dmarc=fail header.from=example.com\r\n" + bad, when=now - 200)
+    shop = mail("Shop news", html="<p>Sale</p><img src='http://127.0.0.1:9/x.png'>", when=now - 300).replace(b"Test Sender <sender@", b"Corner Shop <news@")
+    append(box, shop, when=now - 300)
+    ics = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:walk@x\r\nSUMMARY:Harbour walk\r\nLOCATION:Circular Quay\r\n"
+           "DTSTART;TZID=AUS Eastern Standard Time:20270105T120000\r\nDTEND;TZID=AUS Eastern Standard Time:20270105T133000\r\n"
+           f"ORGANIZER;CN=Lena Ortiz:mailto:lena@example.com\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:{user}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+    i = EmailMessage()
+    i["Subject"], i["From"], i["To"], i["Message-ID"], i["Date"] = "Invitation: Harbour walk", "Lena Ortiz <lena@example.com>", user, "<walk@x>", email.utils.formatdate(now - 400)
+    i.set_content("Shall we walk?")
+    i.add_alternative(ics, subtype="calendar", params={"method": "REQUEST"})
+    append(box, i.as_bytes(policy=email.policy.SMTP), when=now - 400)
+    out = Outgoing()
+    saves = WORK / "new-downloads"
+    saves.mkdir()
+    e = Engine("windownew", {"LORIKEET_DOWNLOADS": str(saves)})
+    e.ok("save_settings", values={"undoSeconds": 3, "syncDrafts": False})
+    assert "ok" in e.add(server, user, smtp=out.port)
+    e.until("text is stored", lambda: len(r := e.ok("list")) == 11 and all(x["snippet"] for x in r))
+    append(box, mail("Newest", "Last one in.", now), when=now)
+    e.until("all of it", lambda: len(e.ok("list")) == 12)
+    shots = Path(os.environ.get("LORIKEET_SHOTS", e.dir))
+    env = dict(os.environ, LORIKEET_SOCKET=e.sock_path, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", LORIKEET_PART="new", LORIKEET_DOWNLOADS=str(saves),
+               QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu", QT_FORCE_STDERR_LOGGING="1", LORIKEET_SHOTS=str(shots), XDG_STATE_HOME=str(e.dir / "state"),
+               DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent", LC_ALL="en_AU.UTF-8", TZ="Australia/Sydney")
+    p = subprocess.run([ROOT / "ui/build-test/ui-test"], env=env, capture_output=True, text=True, timeout=110)
+    log = "\n".join(l for l in p.stderr.splitlines() if ".qml" in l)
+    assert p.returncode == 0 and not log, p.stdout + "\n" + log
+    e.until("the answer goes out", lambda: "Accepted: Harbour walk" in out.subjects(), 15)
+    answer = next(g[1] for g in out.got if g[1]["Subject"].startswith("Accepted"))
+    assert len(out.subjects()) == 1 and any("PARTSTAT=ACCEPTED" in part.get_content() for part in answer.walk() if part.get_content_type() == "text/calendar"), answer
+    e.stop()
+    return p.stdout.strip().splitlines()[-1]
+
+
 def keeping():
     """How much stays on this PC, saved attachments, and the order of accounts."""
     server = Server("keep")
@@ -1033,11 +1117,171 @@ def keeping():
         server.close()
 
 
+def sorting(server):
+    """Rules, blocked senders, muted and pinned conversations, and the folders they end up in."""
+    user, box = "sorting@test.local", server.box("sorting@test.local")
+    for f in ("Bills", "Junk", "Archive"):
+        box.create(f)
+    from_ = lambda who, raw: raw.replace(b"sender@example.com", who.encode())
+    first = mail("Old thread").replace(b"Message-ID: ", b"Message-ID: <t1@x>\r\nX-Old: ")
+    append(box, first, when=time.time() - 900)
+    append(box, from_("pest@spam.example", mail("Earlier pest")))
+    append(box, mail("Plain"), when=time.time() - 9000)
+    e = Engine("sorting")
+    e.ok("save_settings", values={"undoSeconds": 0})
+    assert "ok" in e.add(server, user)
+    e.until("live", lambda: e.state() == "live" and len(e.ok("list")) == 3 and len(e.ok("folders")) >= 4)
+    account = e.ok("state")["accounts"][0]["id"]
+    news = lambda: [m["subject"] for _, o in e.events if o.get("event") == "new" for m in o["messages"]]
+
+    e.ok("save_settings", values={"rules": [
+        {"field": "subject", "text": "invoice", "action": "move", "folder": "Bills", "account": account},
+        {"field": "from", "text": "boss@", "action": "star"}, {"field": "from", "text": "robot@", "action": "read"}]})
+    r = e.ok("block", addr="Pest@spam.example")
+    assert r["convs"] and not e.find("Earlier pest"), "what they sent before goes too"
+    assert "error" in e.ask("block", addr=user), "nobody can block themselves"
+    e.ok("mute", convs=[e.find("Old thread")["conv"]])
+    for raw in (from_("pest@spam.example", mail("Win a prize")), mail("Your INVOICE 12"), from_("boss@work.example", mail("Meeting")),
+                from_("robot@ci.example", mail("Build done")), mail("Re: Old thread").replace(b"MIME-Version", b"References: <t1@x>\r\nMIME-Version"), mail("Hello there")):
+        append(box, raw)
+    e.until("mail is sorted on the server", lambda: "Win a prize" in on_server(box, "Junk") and "Earlier pest" in on_server(box, "Junk")
+            and "Your INVOICE 12" in on_server(box, "Bills") and "Re: Old thread" in on_server(box, "Archive"), 25)
+    e.until("flags too", lambda: "Flagged" in on_server(box, "INBOX").get("Meeting", "") and "Seen" in on_server(box, "INBOX").get("Build done", ""), 15)
+    assert set(on_server(box, "INBOX")) == {"Old thread", "Plain", "Meeting", "Build done", "Hello there"}, on_server(box, "INBOX")
+    e.until("the rest is announced", lambda: "Hello there" in news(), 10)
+    assert not {"Win a prize", "Build done", "Re: Old thread"} & set(news()), news()
+
+    e.ok("pin", convs=[e.find("Plain")["conv"]])
+    top = e.ok("list")[0]
+    assert top["subject"] == "Plain" and top["pinned"], "pinned stays on top of newer mail"
+    e.ok("pin", convs=[top["conv"]], on=False)
+    assert e.ok("list")[-1]["subject"] == "Plain"
+    e.ok("save_settings", values={"rules": [{"field": "subject", "text": "plain", "action": "archive"}]})
+    assert e.ok("run_rules")["count"] == 1 and not e.find("Plain")
+    e.ok("rename_folder", account=account, folder=next(f["id"] for f in e.ok("folders") if f["name"] == "Bills"), name="Money")
+    e.stop()
+    return "rules, blocking and muting sorted new mail on the server without announcing it; pins stayed on top"
+
+
+def syncing_drafts(server):
+    """Drafts reach the server, follow changes from elsewhere, and leave when they are sent or deleted."""
+    out = Outgoing()
+    user, box = "drafts@test.local", server.box("drafts@test.local")
+    append(box, mail("Hi"))
+    box.create("Drafts")
+    e = Engine("drafts")
+    e.ok("save_settings", values={"undoSeconds": 0})
+    assert "ok" in e.add(server, user, smtp=out.port)
+    e.until("live", lambda: e.state() == "live" and e.find("Hi") and any(f["role"] == "drafts" for f in e.ok("folders")))
+    account = e.ok("state")["accounts"][0]["id"]
+    folder = next(f["id"] for f in e.ok("folders") if f["role"] == "drafts")
+    e.ok("save_settings", values={"aliases": {str(account): [{"name": "The Shop", "addr": "shop@test.local"}]}})
+    note = e.dir / "note.txt"
+    note.write_text("file text")
+    d = {"account": account, "from": "shop@test.local", "to": "bob@example.com", "bcc": "z@example.com", "subject": "Plan A", "body": "one", "html": "<p>one</p>", "files": [str(note)]}
+    saved = e.ok("save_draft", draft=d)
+    e.ok("draft_open", draftId=saved["draftId"])
+    time.sleep(12)
+    assert not on_server(box, "Drafts"), "nothing is sent while it's being written"
+    e.ok("draft_open", draftId=saved["draftId"], open=False)
+    e.until("it reaches the server", lambda: "Draft" in on_server(box, "Drafts").get("Plan A", ""), 20)
+    raw = lambda: box.select("Drafts", readonly=True) and email.message_from_bytes(box.fetch("1", "(BODY.PEEK[])")[1][0][1], policy=email.policy.default)
+    m = raw()
+    assert "shop@test.local" in m["From"] and "z@example.com" in m["Bcc"] and [a.get_content() for a in m.iter_attachments()] == ["file text"], m
+    d.update(subject="Plan B", files=saved["files"])
+    e.ok("save_draft", draftId=saved["draftId"], draft=d)
+    e.until("a change replaces it", lambda: list(on_server(box, "Drafts")) == ["Plan B"], 25)
+    e.until("it's listed here", lambda: e.find("Plan B", folder=folder), 15)
+    assert e.ok("edit_draft", message=e.find("Plan B", folder=folder)["id"])["draftId"] == saved["draftId"], "both lists open the same draft"
+    e.ok("send", draftId=saved["draftId"], draft=d)
+    e.until("sending removes it everywhere", lambda: "Plan B" in out.subjects() and not on_server(box, "Drafts"), 20)
+    rcpt, m, _ = out.got[0]
+    assert m["From"] == "The Shop <shop@test.local>" and "z@example.com" in rcpt and not m["Bcc"], m
+    assert "error" in e.ask("send", draft=dict(d, **{"from": "boss@test.local", "files": []})), "only addresses that were added"
+
+    append(box, mail("From my phone", html="<p>half <b>done</b></p>").replace(b"To: me@test.local", b"To: ann@example.com"), folder="Drafts", flags=r"(\Draft \Seen)")
+    e.ok("check")
+    e.until("a draft from elsewhere arrives", lambda: e.find("From my phone", folder=folder), 20)
+    mine = e.ok("edit_draft", message=e.find("From my phone", folder=folder)["id"])["draftId"]
+    got = e.ok("draft", draftId=mine)["draft"]
+    assert (got["to"], got["subject"]) == ("ann@example.com", "From my phone") and "<b>done</b>" in got["html"], got
+    e.ok("save_draft", draftId=mine, draft=dict(got, subject="Finished here"))
+    e.until("the phone's copy is replaced", lambda: sorted(on_server(box, "Drafts")) == ["Finished here", "Plan B"], 25)
+    # The message that was refused is still a draft, and it doesn't hold up the others.
+    e.ok("delete_draft", draftId=-next(r["conv"] for r in e.ok("list", folder=-3) if r["subject"] == "Plan B"))
+    e.ok("delete_draft", draftId=mine)
+    e.until("deleting removes it there", lambda: not on_server(box, "Drafts"), 20)
+    e.stop()
+    return "drafts reached the server after a pause, were replaced when changed, and left when sent or deleted"
+
+
+def attachments(server):
+    """Opening, previewing, saving, exporting and importing; invitations; and warnings about senders."""
+    out = Outgoing()
+    user, box = "files@test.local", server.box("files@test.local")
+    m = email.message.EmailMessage()
+    m["From"], m["To"], m["Subject"], m["Message-ID"], m["Date"] = '"help@bank.example" <x@evil.example>', user, "Files", "<files@x>", email.utils.formatdate()
+    m["Authentication-Results"] = "mx.test; spf=pass; dmarc=fail header.from=evil.example"
+    m.set_content("see files")
+    m.add_alternative('<a href="https://evil.example/x">www.bank.example</a>', subtype="html")
+    m.add_attachment(b"%PDF-1.4", maintype="application", subtype="pdf", filename="bill.pdf")
+    m.add_attachment("<b>notes</b>", filename="notes.txt")
+    m.add_attachment(b"[Desktop Entry]\nExec=evil", maintype="application", subtype="octet-stream", filename="photo.desktop")
+    append(box, m.as_bytes(policy=email.policy.SMTP))
+    ics = ("BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:u1\r\nSUMMARY:Lunch\r\nDTSTART:20270105T010000Z\r\nDTEND:20270105T020000Z\r\n"
+           f"ORGANIZER:mailto:sam@example.com\r\nATTENDEE:mailto:{user}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+    i = email.message.EmailMessage()
+    i["From"], i["To"], i["Subject"], i["Message-ID"] = "Sam <sam@example.com>", user, "Invitation: Lunch", "<inv@x>"
+    i.set_content("You're invited")
+    i.add_alternative(ics, subtype="calendar", params={"method": "REQUEST"})
+    append(box, i.as_bytes(policy=email.policy.SMTP))
+    box.create("Old mail")
+    e = Engine("attachments")
+    e.ok("save_settings", values={"undoSeconds": 0})
+    assert "ok" in e.add(server, user, smtp=out.port)
+    e.until("live", lambda: e.state() == "live" and e.find("Files") and e.find("Invitation: Lunch") and any(f["name"] == "Old mail" for f in e.ok("folders")))
+    account, files = e.ok("state")["accounts"][0]["id"], e.find("Files")["id"]
+    msg = e.ok("message", message=files)
+    assert [w["kind"] for w in msg["warnings"]] == ["forged", "name"] and msg["falseLinks"][0]["opens"] == "evil.example", msg
+    at = {f["name"]: f["index"] for f in msg["files"]}
+    p = Path(e.ok("open_file", message=files, index=at["bill.pdf"])["path"])
+    assert p.read_bytes() == b"%PDF-1.4" and p.name == "bill.pdf" and p.stat().st_mode & 0o777 == 0o400 and p.parent.stat().st_mode & 0o777 == 0o700
+    assert e.ok("open_file", message=files, index=at["photo.desktop"]) == {"unsafe": True, "name": "photo.desktop"}
+    assert "&lt;b&gt;notes" in e.ok("preview", message=files, index=at["notes.txt"])["html"] and "error" in e.ask("preview", message=files, index=at["bill.pdf"])
+    r = e.ok("save_all", message=files)
+    assert r["count"] == 3 and (e.dir / "bill.pdf").exists() and (e.dir / "notes.txt").exists()
+    assert e.ok("save", message=files, index=at["bill.pdf"])["path"].endswith("bill (1).pdf"), "nothing is overwritten"
+    assert Path(e.ok("save", message=files, index=at["bill.pdf"], path=str(e.dir / "mine.pdf"))["path"]).read_bytes() == b"%PDF-1.4"
+    assert "dmarc=fail" in e.ok("headers", message=files)["text"] and "see files" not in e.ok("headers", message=files)["text"]
+    e.ok("export", message=files, path=str(e.dir / "copy.eml"))
+    old = next(f["id"] for f in e.ok("folders") if f["name"] == "Old mail")
+    (e.dir / "unix.eml").write_text("From: a@example.com\nSubject: From a file\nDate: Tue, 5 Jan 2021 10:00:00 +0000\nMessage-ID: <f@x>\n\nhello\nthere\n")
+    assert e.ok("import", account=account, folder=old, paths=[str(e.dir / "copy.eml"), str(e.dir / "unix.eml")])["count"] == 2
+    assert "error" in e.ask("import", account=account, folder=old, paths=[str(e.dir / "notes.txt")]), "not an email"
+    e.until("imported mail is listed", lambda: e.find("From a file", folder=old) and e.find("Files", folder=old), 20)
+    assert e.find("From a file", folder=old)["date"] == 1609840800, "it keeps its date"
+
+    lunch = e.find("Invitation: Lunch")["id"]
+    v = e.ok("invite", message=lunch)
+    assert v["canAnswer"] and v["title"] == "Lunch" and not v["answered"], v
+    e.ok("answer_invite", message=lunch, answer="ACCEPTED")
+    e.until("the answer is sent", lambda: out.got, 10)
+    rcpt, m, _ = out.got[0]
+    reply = next(p for p in m.walk() if p.get_content_type() == "text/calendar")
+    assert rcpt == ["sam@example.com"] and reply.get_param("method") == "REPLY" and f"PARTSTAT=ACCEPTED;CN=\"Test Person\":mailto:{user}" in reply.get_content().replace("\r\n ", ""), m
+    assert e.ok("invite", message=lunch)["answered"] == "ACCEPTED" and Path(e.ok("invite_file", message=lunch)["path"]).read_text().startswith("BEGIN:VCALENDAR")
+    (e.dir / "c.vcf").write_text("BEGIN:VCARD\nFN:Vera Card\nEMAIL:vera@card.example\nEND:VCARD\n")
+    assert e.ok("import_contacts", path=str(e.dir / "c.vcf")) == {"count": 1, "new": 1} and e.ok("contacts", typed="ver")
+    e.stop()
+    return "opened, previewed, saved, exported and imported files; answered an invitation; warned about a fake sender and link"
+
+
 def main():
     shared = Server("mail")
     Engine.anyone = Outgoing("")
     jobs = {"everyday use": lambda: everyday(shared), "sign-in sticks": sign_in_sticks, "big mailbox": lambda: big_mailbox(shared),
-            "window": lambda: window(shared), "actions": actions, "keeping": keeping, "missed news": lambda: missed_news(shared), "folders": lambda: folders(shared), "sending": lambda: sending(shared), "outlook": lambda: outlook(shared)}
+            "window": lambda: window(shared), "new window parts": lambda: window_new(shared), "actions": actions, "keeping": keeping, "missed news": lambda: missed_news(shared), "folders": lambda: folders(shared), "sending": lambda: sending(shared), "outlook": lambda: outlook(shared),
+            "sorting": lambda: sorting(shared), "drafts": lambda: syncing_drafts(shared), "attachments": lambda: attachments(shared)}
     if wanted := sys.argv[1:]:
         jobs = {n: j for n, j in jobs.items() if any(w in n for w in wanted)}
     failed = False

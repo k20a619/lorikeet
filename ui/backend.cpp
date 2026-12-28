@@ -4,10 +4,17 @@
 #include <QCoreApplication>
 #include <QDBusConnection>
 #include <QDBusMessage>
-#include <QDBusPendingCall>
+#include <QDBusArgument>
+#include <QDBusConnectionInterface>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#include <QDBusUnixFileDescriptor>
+#include <QDir>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QFileInfo>
+#include <QTimeZone>
+#include <QUuid>
 #include <QJsonDocument>
 #include <QMimeDatabase>
 #include <QLocale>
@@ -24,6 +31,10 @@ static qint64 idOf(const QJsonObject &o) { return qint64(o["id"].toDouble()); }
 // A row stands for a conversation; its newest message can change.
 static qint64 convOf(const QJsonObject &o) { return qint64(o["conv"].toDouble()); }
 static const int kPage = 100;
+// Pinned conversations come on top of a page's usual length.
+static int unpinned(const QJsonArray &rows) {
+    return int(std::count_if(rows.begin(), rows.end(), [](const QJsonValue &r) { return !r["pinned"].toBool(); }));
+}
 
 // ---- message list ---------------------------------------------------------------------
 
@@ -78,6 +89,8 @@ void MessageModel::sync(const QJsonArray &fresh, bool complete) {
         limit = 0;
         while (limit < m_rows.size()) {
             const auto &r = m_rows[limit];
+            // Pinned rows sit above the rest, whatever their date.
+            if (r["pinned"].toBool()) { ++limit; continue; }
             if (r["date"].toDouble() < last["date"].toDouble()
                 || (r["date"].toDouble() == last["date"].toDouble() && idOf(r) < idOf(last))) break;
             ++limit;
@@ -146,9 +159,7 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     connect(&m_socket, &QLocalSocket::connected, this, [this] {
         emit connectedChanged();
         request({{"cmd", "state"}}, [this](const QJsonValue &v, const QString &) {
-            m_accounts = v["accounts"].toArray();
-            m_ready = true;
-            emit stateChanged();
+            setState(v.toObject());
             // A package update replaces the files but leaves the old engine running.
             if (!m_updated && v["version"].toString() != version() && !qEnvironmentVariableIsSet("LORIKEET_SOCKET")) {
                 m_updated = true;
@@ -214,11 +225,14 @@ void Backend::onData() {
         if (event == "changed") {
             if (!m_refresh.isActive()) m_refresh.start();
         } else if (event == "state") {
-            m_accounts = o["accounts"].toArray();
-            m_ready = true;
-            emit stateChanged();
+            setState(o);
+        } else if (event == "settings") {
+            loadSettings();
         } else if (event == "open") {
-            emit openRequested(o["id"].isNull() ? -1 : o["id"].toDouble());
+            // The desktop only lets a window come forward with the token of the click that asked for it.
+            if (const auto token = o["token"].toString(); !token.isEmpty()) qputenv("XDG_ACTIVATION_TOKEN", token.toUtf8());
+            if (o["compose"].toBool()) emit composeRequested({});
+            else emit openRequested(o["id"].isNull() ? -1 : o["id"].toDouble());
         } else if (event == "sent") {
             emit sent(o["draft"].toDouble());
         } else if (event == "send_failed") {
@@ -230,6 +244,13 @@ void Backend::onData() {
         }
     }
     m_buffer.remove(0, from);
+}
+
+void Backend::setState(const QJsonObject &o) {
+    m_accounts = o["accounts"].toArray();
+    m_update = o["update"].toObject();
+    m_ready = true;
+    emit stateChanged();
 }
 
 void Backend::refresh() {
@@ -252,6 +273,8 @@ void Backend::refreshFolders() {
 void Backend::loadSettings() {
     request({{"cmd", "settings"}}, [this](const QJsonValue &v, const QString &) {
         m_settings = v.toObject();
+        translate(m_settings["language"].toString());
+        sendWords();
         emit settingsChanged();
     });
 }
@@ -315,7 +338,7 @@ void Backend::reload(bool reset) {
             m_messages.append(rows);
         } else {
             m_end = false; // a sync may have added older mail
-            m_messages.sync(rows, !m_query.isEmpty() || rows.size() < kPage || m_folder == -3);
+            m_messages.sync(rows, !m_query.isEmpty() || unpinned(rows) < kPage || m_folder == -3);
         }
         if (!m_loaded) {
             m_loaded = true;
@@ -348,6 +371,7 @@ void Backend::loadMore() {
     if (m_loadingMore || m_end || m_folder == -3 || !m_query.isEmpty() || m_messages.rows().isEmpty()) return;
     m_loadingMore = true;
     const auto last = m_messages.rows().last();
+    if (last["pinned"].toBool()) { m_loadingMore = false; return; } // nothing but pinned rows
     QJsonObject q{{"cmd", "list"}, {"limit", kPage}, {"beforeDate", last["date"]}, {"beforeId", last["id"]}};
     q["folder"] = m_folder;
     q["filter"] = m_filterName;
@@ -433,4 +457,156 @@ void Backend::showInFolder(const QString &path) {
                                             "org.freedesktop.FileManager1", "ShowItems");
     m << QStringList{QUrl::fromLocalFile(path).toString()} << QString();
     QDBusConnection::sessionBus().asyncCall(m);
+}
+bool Backend::sameLink(const QString &a, const QString &b) const {
+    // The page view adds the last slash and its own escapes.
+    const auto plain = [](const QString &s) {
+        QUrl u(s.trimmed());
+        if (u.path().isEmpty()) u.setPath("/");
+        return u.toString(QUrl::PrettyDecoded);
+    };
+    return !b.isEmpty() && plain(a) == plain(b);
+}
+bool Backend::openFile(const QString &path) { return QDesktopServices::openUrl(QUrl::fromLocalFile(path)); }
+
+// ---- calendar times -------------------------------------------------------------------
+
+// "20270105T120000" in a zone, "…Z" for UTC, or a bare date for a whole day.
+static QDateTime eventPoint(const QJsonObject &o, bool *day, bool *known) {
+    QString v = o["value"].toString();
+    *day = v.size() == 8;
+    if (*day) return QDate::fromString(v, "yyyyMMdd").startOfDay();
+    const bool utc = v.endsWith('Z');
+    auto t = QDateTime::fromString(v.left(15), "yyyyMMdd'T'HHmmss");
+    const auto zone = o["zone"].toString().toUtf8();
+    QTimeZone z = utc ? QTimeZone::utc() : QTimeZone(zone);
+    // Outlook names zones the way Windows does, such as "AUS Eastern Standard Time".
+    if (!z.isValid() && !zone.isEmpty()) z = QTimeZone(QTimeZone::windowsIdToDefaultIanaId(zone));
+    *known = utc || zone.isEmpty() || z.isValid();
+    if (z.isValid()) t.setTimeZone(z);
+    return t.toLocalTime();
+}
+QString Backend::eventTime(const QJsonObject &event) const {
+    const QLocale l;
+    bool day = false, known = true, endDay = false, endKnown = true;
+    const auto from = eventPoint(event["start"].toObject(), &day, &known);
+    if (!from.isValid()) return {};
+    QDateTime to = event["end"].isObject() ? eventPoint(event["end"].toObject(), &endDay, &endKnown) : QDateTime();
+    if (!to.isValid()) {
+        static const QRegularExpression span("^P(?:(\\d+)W)?(?:(\\d+)D)?(?:T(?:(\\d+)H)?(?:(\\d+)M)?(?:\\d+S)?)?$");
+        const auto m = span.match(event["lasts"].toString());
+        to = from.addDays(m.captured(1).toInt() * 7 + m.captured(2).toInt()).addSecs(m.captured(3).toInt() * 3600 + m.captured(4).toInt() * 60);
+    }
+    const auto date = [&](const QDateTime &t) { return l.toString(t.date(), "dddd d MMMM yyyy"); };
+    const auto time = [&](const QDateTime &t) { return l.toString(t.time(), QLocale::ShortFormat); };
+    if (day) {
+        const auto last = to.addDays(-1); // the end is the day after
+        return last.date() > from.date() ? tr("%1 to %2, all day").arg(date(from), date(last)) : tr("%1, all day").arg(date(from));
+    }
+    QString out = date(from) + ", " + time(from);
+    if (to > from) out = to.date() == from.date() ? tr("%1 to %2").arg(out, time(to)) : tr("%1 to %2").arg(out, date(to) + ", " + time(to));
+    if (!known) out += " (" + event["start"].toObject()["zone"].toString() + ")";
+    return out;
+}
+
+// ---- printing -------------------------------------------------------------------------
+
+QString Backend::printPage(const QJsonObject &mail) const {
+    const auto t = [&](const char *k) { return mail.value(QLatin1String(k)).toString().toHtmlEscaped(); };
+    const auto line = [](const QString &name, const QString &value) {
+        return value.isEmpty() ? QString() : "<tr><td style=\"padding:1px 14px 1px 0;color:#555;vertical-align:top;white-space:nowrap\">" + name.toHtmlEscaped() + "</td><td style=\"padding:1px 0\">" + value + "</td></tr>";
+    };
+    QStringList files;
+    for (const auto &f : mail["files"].toArray()) files << f.toObject().value("name").toString().toHtmlEscaped();
+    const QString from = t("fromName").isEmpty() ? t("fromAddr") : t("fromName") + " &lt;" + t("fromAddr") + "&gt;";
+    const QString html = mail["html"].toString();
+    return "<div style=\"font:14px/1.4 sans-serif;color:#000;border-bottom:1px solid #999;margin-bottom:16px;padding-bottom:12px\"><div style=\"font-size:20px;font-weight:600;margin-bottom:8px\">"
+        + (t("subject").isEmpty() ? tr("(no subject)") : t("subject")) + "</div><table style=\"font:inherit;border-collapse:collapse\">"
+        + line(tr("From"), from) + line(tr("Date"), when(mail["date"].toDouble(), true).toHtmlEscaped()) + line(tr("To"), t("to")) + line(tr("Files"), files.join(", "))
+        + "</table></div>" + (html.isEmpty() ? "<div style=\"white-space:pre-wrap\">" + t("text") + "</div>" : html);
+}
+QString Backend::printFile() const {
+    const auto dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    return dir + "/lorikeet-print-" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".pdf";
+}
+static const char *kPortal = "org.freedesktop.portal.Desktop";
+// The portal answers with a signal on an object whose name follows from the token.
+void Backend::askPortal(const QString &method, const QVariantList &args, const QString &token) {
+    auto bus = QDBusConnection::sessionBus();
+    const auto path = "/org/freedesktop/portal/desktop/request/" + bus.baseService().mid(1).replace('.', '_') + "/" + token;
+    bus.connect(kPortal, path, "org.freedesktop.portal.Request", "Response", this, SLOT(onPrintAnswer(uint, QVariantMap)));
+    auto m = QDBusMessage::createMethodCall(kPortal, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Print", method);
+    m.setArguments(args);
+    auto *wait = new QDBusPendingCallWatcher(bus.asyncCall(m), this);
+    const auto heard = [this, wait] {
+        wait->deleteLater();
+        if (!wait->isError() || m_printing.isEmpty()) return;
+        // No print window on this desktop, so a PDF viewer has to do it.
+        const auto path = std::exchange(m_printing, {});
+        emit printed(openFile(path) ? QString() : tr("There is no app to print with. Save it as a PDF instead."));
+    };
+    // Without a session bus the answer is there at once, and no signal follows.
+    if (wait->isFinished()) heard(); else connect(wait, &QDBusPendingCallWatcher::finished, this, heard);
+}
+void Backend::printPdf(const QString &path, const QString &title) {
+    if (!m_printing.isEmpty()) QFile::remove(m_printing);
+    m_printing = path;
+    m_printTitle = title;
+    m_printAsked = false;
+    const auto token = "lorikeet" + QString::number(QDateTime::currentMSecsSinceEpoch());
+    askPortal("PreparePrint", {QString(), title, QVariantMap(), QVariantMap(), QVariantMap{{"handle_token", token}}}, token);
+}
+void Backend::onPrintAnswer(uint code, const QVariantMap &results) {
+    if (m_printing.isEmpty()) return;
+    QFile f(m_printing);
+    if (m_printAsked || code != 0 || !f.open(QIODevice::ReadOnly)) {
+        // Printed, cancelled or refused: either way the file has done its job.
+        QFile::remove(std::exchange(m_printing, {}));
+        emit printed(m_printAsked && code > 1 ? tr("It couldn't be printed.") : QString());
+        return;
+    }
+    m_printAsked = true;
+    const auto token = "lorikeet" + QString::number(QDateTime::currentMSecsSinceEpoch());
+    askPortal("Print", {QString(), m_printTitle, QVariant::fromValue(QDBusUnixFileDescriptor(f.handle())),
+                        QVariantMap{{"handle_token", token}, {"token", results["token"].toUInt()}}}, token);
+}
+
+// ---- languages ------------------------------------------------------------------------
+
+QJsonArray Backend::languages() const {
+    QJsonArray out{QJsonObject{{"id", "en"}, {"name", "English"}}};
+    for (const auto &f : QDir(":/i18n").entryList({"*.qm"}, QDir::Files, QDir::Name)) {
+        const auto id = f.chopped(3);
+        auto name = QLocale(id).nativeLanguageName();
+        if (!name.isEmpty()) name[0] = name[0].toUpper();
+        out.append(QJsonObject{{"id", id}, {"name", name}});
+    }
+    return out;
+}
+void Backend::setLanguage(const QString &id) { saveSettings({{"language", id}}); }
+// An empty choice follows the desktop.
+void Backend::translate(const QString &choice) {
+    QString id = choice.isEmpty() ? QLocale::system().name().section('_', 0, 0) : choice;
+    if (id != "en" && !QFile::exists(":/i18n/" + id + ".qm")) id = "en";
+    if (id == m_language || (m_language.isEmpty() && id == "en")) { m_language = id; return; }
+    m_language = id;
+    // Dates and numbers follow, unless the desktop already says how this language writes them.
+    QLocale::setDefault(QLocale::system().name().section('_', 0, 0) == id ? QLocale::system() : QLocale(id));
+    QCoreApplication::removeTranslator(&m_translator);
+    if (id != "en" && m_translator.load(":/i18n/" + id + ".qm")) QCoreApplication::installTranslator(&m_translator);
+    if (auto *engine = qobject_cast<QQmlEngine *>(qjsEngine(this))) engine->retranslate();
+}
+// The engine shows notifications and the tray menu, but only the window knows the languages.
+void Backend::sendWords() {
+    static const char *const all[] = {
+        QT_TR_NOOP("New message"), QT_TR_NOOP("(no subject)"), QT_TR_NOOP("%1 new messages"), QT_TR_NOOP("Not sent: %1"),
+        QT_TR_NOOP("Back in your inbox"), QT_TR_NOOP("No reply yet"), QT_TR_NOOP("Archive"), QT_TR_NOOP("Mark read"), QT_TR_NOOP("Open"),
+        QT_TR_NOOP("No unread mail"), QT_TR_NOOP("1 unread message"), QT_TR_NOOP("%1 unread messages"), QT_TR_NOOP("Open Lorikeet"),
+        QT_TR_NOOP("Check for new mail"), QT_TR_NOOP("Pause notifications"), QT_TR_NOOP("Hide this icon")};
+    QJsonObject words;
+    for (const char *w : all)
+        if (const auto t = tr(w); t != QLatin1String(w)) words[QLatin1String(w)] = t;
+    if (words == m_settings.value("words").toObject()) return;
+    m_settings["words"] = words;
+    request({{"cmd", "save_settings"}, {"values", QJsonObject{{"words", words}}}}, [](const QJsonValue &, const QString &) {});
 }

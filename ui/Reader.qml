@@ -32,7 +32,18 @@ Rectangle {
     readonly property bool wide: width >= 560
     readonly property bool tight: width < 430
     property var snoozeTimes
-    readonly property bool typing: hint.visible
+    readonly property bool typing: hint.visible || finder.typing || tools.busy || fileMenu.visible
+    property bool pinned: false
+    property bool muted: false
+    readonly property bool forged: (mail?.warnings ?? []).some(w => w.kind === "forged")
+    readonly property string sender: (mail?.fromAddr ?? "").toLowerCase()
+    readonly property var trusted: Mail.settings.imagesFrom ?? []
+    // What to say about a sender who may not be who they seem.
+    readonly property var cautions: (mail?.warnings ?? []).map(w =>
+        w.kind === "forged" ? qsTr("The checks for %1 failed, so someone else may have sent this. Be careful with its links and files.").arg(w.addr)
+        : w.kind === "name" ? qsTr("The name shows %1, but this was sent from %2.").arg(w.shown).arg(w.addr)
+        : w.kind === "other" ? qsTr("You usually write to %1 at %2. This came from %3.").arg(w.name).arg(w.usual).arg(w.addr)
+        : qsTr("Your reply would go to %1, not to the sender.").arg(w.addr))
     signal command(string name, var arg)
     signal say(string text)
 
@@ -50,6 +61,7 @@ Rectangle {
     }
     function clear() {
         conv = -1; parts = []; summary = ""; thinking = false; mail = null; wanted = -1; error = ""; notice = ""
+        finder.stop()
         hint.visible = false
     }
     function load(id) {
@@ -62,9 +74,13 @@ Rectangle {
     }
     function present(message) {
         if (conv < 0) { conv = message.conv; fetchParts() }
-        imagesShown = Mail.settings.alwaysImages ?? false
+        imagesShown = false
         notice = ""
+        savedPath = ""
+        hovered = ""
+        finder.stop()
         mail = message
+        imagesShown = (Mail.settings.alwaysImages ?? false) || trusted.includes(sender) && !forged
         if (isHtml) {
             web.active = true
             draw()
@@ -73,14 +89,10 @@ Rectangle {
         }
     }
     function draw() { web.item?.show(mail.html, imagesShown) }
-    function saveFile(index) {
-        notice = qsTr("Saving…")
-        savedPath = ""
-        Mail.call("save", {message: mail.id, index: index}, (r, e) => {
-            root.savedPath = e ? "" : r.path
-            root.notice = e || qsTr("Saved to %1").arg(r.path)
-        })
-    }
+    property string hovered: "" // the link under the pointer
+    function find() { if (mail) finder.start() }
+    function printMail() { if (mail) tools.printMail() }
+    function alwaysImages() { Mail.saveSettings({imagesFrom: trusted.filter(a => a !== sender).concat([sender])}); showImages() }
     function fetchParts() {
         const c = conv
         if (c < 0) return
@@ -214,7 +226,16 @@ Rectangle {
                     Entry { visible: !root.wide && !!root.mail?.canUnsubscribe; icon.name: "news-unsubscribe"; text: qsTr("Unsubscribe…"); onTriggered: root.command("unsubscribe", null) }
                     Entry { icon.name: root.seen ? "mail-mark-unread" : "mail-mark-read"; text: root.seen ? qsTr("Mark as unread") : qsTr("Mark as read"); onTriggered: root.command(root.seen ? "unread" : "read", null) }
                     Entry { icon.name: "folder"; text: qsTr("Move to folder…"); onTriggered: root.command("folder", null) }
+                    Entry { icon.name: "pin"; text: root.pinned ? qsTr("Unpin") : qsTr("Pin to the top"); onTriggered: root.command(root.pinned ? "unpin" : "pin", null) }
+                    Entry { icon.name: root.muted ? "notifications" : "notifications-disabled"; text: root.muted ? qsTr("Stop muting") : qsTr("Mute conversation"); onTriggered: root.command(root.muted ? "unmute" : "mute", null) }
                     Entry { icon.name: "mail-mark-junk"; text: qsTr("Mark as spam"); onTriggered: root.command("spam", null) }
+                    Entry { icon.name: "im-ban-user"; text: qsTr("Block sender…"); onTriggered: root.command("block", null) }
+                    QQC2.MenuSeparator {}
+                    Entry { icon.name: "edit-find"; text: qsTr("Find in message"); onTriggered: root.find() }
+                    Entry { icon.name: "document-print"; text: qsTr("Print…"); onTriggered: tools.printMail() }
+                    Entry { icon.name: "document-export"; text: qsTr("Save as PDF…"); onTriggered: tools.savePdf() }
+                    Entry { icon.name: "document-save-as"; text: qsTr("Save as email file…"); onTriggered: tools.exportMail() }
+                    Entry { icon.name: "code-context"; text: qsTr("Show headers"); onTriggered: tools.headers() }
                 }
             }
         }
@@ -333,14 +354,38 @@ Rectangle {
                 spacing: Kirigami.Units.smallSpacing
                 Repeater {
                     model: root.mail?.files ?? []
-                    QQC2.Button {
+                    Row {
+                        id: chip
+                        objectName: "fileChip"
                         required property var modelData
-                        icon.name: "mail-attachment"
-                        text: modelData.name + "  " + Mail.size(modelData.size)
-                        onClicked: root.saveFile(modelData.index)
-                        QQC2.ToolTip.visible: hovered
-                        QQC2.ToolTip.text: qsTr("Save to Downloads")
+                        QQC2.Button {
+                            id: fileButton
+                            width: Math.min(implicitWidth, root.width - Kirigami.Units.gridUnit * 5)
+                            icon.name: "mail-attachment"
+                            text: chip.modelData.name + "  " + Mail.size(chip.modelData.size)
+                            onClicked: tools.open(chip.modelData)
+                            TapHandler { acceptedButtons: Qt.RightButton; onTapped: point => fileMenu.show(chip.modelData, parent, point.position) }
+                            QQC2.ToolTip.visible: hovered
+                            QQC2.ToolTip.text: qsTr("Open %1").arg(chip.modelData.name)
+                        }
+                        QQC2.ToolButton {
+                            height: fileButton.height
+                            icon.name: "go-down-symbolic"
+                            display: QQC2.AbstractButton.IconOnly
+                            text: qsTr("More for %1").arg(chip.modelData.name)
+                            onClicked: fileMenu.show(chip.modelData, this, Qt.point(0, height))
+                            QQC2.ToolTip.visible: hovered
+                            QQC2.ToolTip.text: qsTr("Preview or save")
+                        }
                     }
+                }
+                QQC2.Button {
+                    visible: (root.mail?.files?.length ?? 0) > 1
+                    icon.name: "document-save-all"
+                    text: qsTr("Save all")
+                    onClicked: tools.saveAll()
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.text: qsTr("Save every file to Downloads")
                 }
             }
         }
@@ -360,11 +405,33 @@ Rectangle {
                 QQC2.Label { text: qsTr("Written on this PC by %1. It can be wrong.").arg(root.helper); font: Kirigami.Theme.smallFont; opacity: 0.7 }
             }
         }
-        Kirigami.InlineMessage {
+        component Bar: Kirigami.InlineMessage {
             Layout.fillWidth: true
             Layout.leftMargin: Kirigami.Units.gridUnit
             Layout.rightMargin: Kirigami.Units.gridUnit
             Layout.bottomMargin: visible ? Kirigami.Units.largeSpacing : 0
+        }
+        Bar {
+            objectName: "cautionBar"
+            visible: root.cautions.length > 0
+            type: root.mail?.warnings?.some(w => w.kind !== "reply") ? Kirigami.MessageType.Warning : Kirigami.MessageType.Information
+            text: root.cautions.join(" ")
+        }
+        Bar {
+            visible: !!root.mail?.unfinished
+            text: qsTr("This message isn't finished.")
+            actions: Kirigami.Action { icon.name: "document-edit"; text: qsTr("Continue writing"); onTriggered: root.command("edit", root.mail.id) }
+        }
+        InviteCard {
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.gridUnit
+            Layout.rightMargin: Kirigami.Units.gridUnit
+            Layout.bottomMargin: Kirigami.Units.largeSpacing
+            mail: root.mail
+            onSay: text => root.say(text)
+            onAnswered: (draft, due, undo) => root.command("answered", {due: due, undo: undo})
+        }
+        Bar {
             visible: root.notice !== ""
             text: root.notice
             actions: Kirigami.Action {
@@ -386,6 +453,28 @@ Rectangle {
                 opacity: 0.7
             }
             QQC2.Button { text: qsTr("Show images"); onClicked: root.showImages() }
+            QQC2.Button {
+                objectName: "alwaysImages"
+                visible: !root.forged && root.sender !== ""
+                text: qsTr("Always from this sender")
+                onClicked: root.alwaysImages()
+                QQC2.ToolTip.visible: hovered
+                QQC2.ToolTip.text: qsTr("Always show images from %1").arg(root.sender)
+            }
+        }
+        FindBar {
+            id: finder
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.gridUnit
+            Layout.rightMargin: Kirigami.Units.gridUnit
+            Layout.bottomMargin: Kirigami.Units.smallSpacing
+            sheet: root.isHtml ? web.item : null
+            plain: root.isHtml ? null : words
+            onReveal: position => {
+                const flick = body.contentItem, at = words.positionToRectangle(position)
+                if (at.y < flick.contentY || at.y + at.height > flick.contentY + flick.height)
+                    flick.contentY = Math.max(0, Math.min(at.y - flick.height / 3, flick.contentHeight - flick.height))
+            }
         }
         Kirigami.Separator { Layout.fillWidth: true }
 
@@ -394,6 +483,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: !root.isHtml
+            onHeightChanged: Qt.callLater(finder.again)
             QQC2.TextArea {
                 id: words
                 FontMetrics { id: letters; font: words.font }
@@ -401,6 +491,7 @@ Rectangle {
                 rightPadding: Math.max(padding, body.availableWidth - padding - letters.averageCharacterWidth * 75)
                 readOnly: true
                 selectByMouse: true
+                persistentSelection: true
                 activeFocusOnPress: false
                 text: root.isHtml ? "" : (root.mail?.text ?? "")
                 textFormat: TextEdit.PlainText
@@ -418,7 +509,50 @@ Rectangle {
             active: false
             source: "HtmlView.qml"
             onLoaded: if (root.isHtml) root.draw()
+            Connections {
+                target: web.item
+                function onFollowed(link) { tools.follow(link) }
+                function onLinkHovered(link) { root.hovered = link.toString() }
+            }
         }
+    }
+    // Where a link goes, before it is clicked.
+    Rectangle {
+        objectName: "linkStrip"
+        readonly property var odd: (root.mail?.falseLinks ?? []).find(l => Mail.sameLink(l.url, root.hovered)) ?? null
+        anchors { left: parent.left; bottom: parent.bottom }
+        visible: root.hovered !== ""
+        width: Math.min(goes.implicitWidth + Kirigami.Units.largeSpacing * 2, root.width)
+        height: goes.implicitHeight + Kirigami.Units.smallSpacing * 2
+        color: Kirigami.Theme.backgroundColor
+        border.color: odd ? Kirigami.Theme.negativeTextColor : Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.3)
+        QQC2.Label {
+            id: goes
+            anchors { fill: parent; leftMargin: Kirigami.Units.largeSpacing; rightMargin: Kirigami.Units.largeSpacing }
+            verticalAlignment: Text.AlignVCenter
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: parent.odd ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
+            text: parent.odd ? qsTr("Opens %1, not %2").arg(parent.odd.opens).arg(parent.odd.shows) : root.hovered
+        }
+    }
+    MailTools {
+        id: tools
+        mail: root.mail
+        images: root.imagesShown
+        onSay: text => root.say(text)
+        onNotice: text => { if (!text || text.endsWith("…")) root.savedPath = ""; root.notice = text }
+        onSaved: path => { root.savedPath = path; root.notice = qsTr("Saved to %1").arg(path) }
+    }
+    QQC2.Menu {
+        id: fileMenu
+        objectName: "fileMenu"
+        property var file: null
+        function show(f, item, at) { file = f; popup(item, at.x, at.y) }
+        QQC2.MenuItem { icon.name: "document-open"; text: qsTr("Open"); onTriggered: tools.open(fileMenu.file) }
+        QQC2.MenuItem { visible: !!fileMenu.file && tools.canPreview(fileMenu.file); height: visible ? implicitHeight : 0; icon.name: "view-preview"; text: qsTr("Preview"); onTriggered: tools.preview(fileMenu.file) }
+        QQC2.MenuItem { icon.name: "document-save"; text: qsTr("Save to Downloads"); onTriggered: tools.save(fileMenu.file) }
+        QQC2.MenuItem { icon.name: "document-save-as"; text: qsTr("Save as…"); onTriggered: tools.saveAs(fileMenu.file) }
     }
     // The web view takes a moment to start, so it is warmed up once the window is on screen.
     Timer { interval: 700; running: true; onTriggered: web.active = true }

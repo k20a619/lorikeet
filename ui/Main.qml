@@ -1,6 +1,7 @@
 import QtCore
 import QtQuick
 import QtQuick.Controls as QQC2
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
@@ -154,7 +155,7 @@ QQC2.ApplicationWindow {
     function stateOf(conv) {
         const row = Mail.messages.indexOf(conv)
         if (row >= 0) return Mail.messages.at(row)
-        return {seen: reader.parts.every(m => m.seen), flagged: reader.parts.some(m => m.flagged)}
+        return {seen: reader.parts.every(m => m.seen), flagged: reader.parts.some(m => m.flagged), pinned: reader.parts.some(m => m.pinned), muted: reader.parts.some(m => m.muted)}
     }
     function accountFor(conv) {
         const row = Mail.messages.indexOf(conv)
@@ -215,6 +216,98 @@ QQC2.ApplicationWindow {
                        qsTr("Unsubscribe"), () => from.unsubscribe(), "news-unsubscribe")
     }
     function say(text) { toast.show(text) }
+
+    // ---- pinning, muting and blocking
+    function pin(convs, on) {
+        if (convs.length === 0 || inOutbox) return
+        unpick(convs)
+        Mail.call("pin", {convs: convs, on: on}, (r, e) => {
+            if (e) { toast.show(e); return }
+            // Its own place may be further down than what is refreshed.
+            if (!on && Mail.query === "") Mail.startOver()
+            toast.show(on ? count(convs, qsTr("pinned to the top")) : count(convs, qsTr("unpinned")), () => pin(convs, !on))
+        })
+    }
+    // Later answers skip the inbox, and so does what is there now.
+    function mute(convs, on, from) {
+        if (convs.length === 0 || inOutbox && from === undefined) return
+        const role = from !== undefined ? Mail.folders.find(f => f.id === from)?.role ?? (from === -1 ? "inbox" : "") : viewFolder?.role ?? (view === -1 ? "inbox" : "")
+        const folder = from ?? view ?? -1
+        const go = on && role === "inbox"
+        if (go) leave(convs); else unpick(convs)
+        Mail.call("mute", {convs: convs, on: on}, (r, e) => {
+            if (e) { toast.show(e); Mail.reloadNow(); return }
+            const back = () => Mail.call("mute", {convs: convs, on: !on})
+            if (!go) { toast.show(on ? count(convs, qsTr("muted")) : count(convs, qsTr("no longer muted")), back); return }
+            Mail.call("act", {action: "archive", convs: convs, folder: folder, dest: null}, (r, e) => {
+                if (e) { toast.show(e); Mail.reloadNow(); return }
+                toast.show(count(convs, qsTr("muted and archived")), () => { back(); Mail.call("undo", {batch: r.batch}) })
+            })
+        })
+    }
+    function askBlock(mail, questions = folderMenu) {
+        if (!mail?.fromAddr) return
+        questions.ask(qsTr("Block %1?").arg(mail.fromAddr), qsTr("Mail from this address in your inbox moves to Spam, and new mail from it goes there too. Settings can unblock it."),
+                      qsTr("Block"), () => block(mail.fromAddr), "im-ban-user")
+    }
+    function block(addr) {
+        Mail.call("block", {addr: addr, on: true}, (r, e) => {
+            if (e) { toast.show(e); return }
+            if (r.convs) leave(r.convs)
+            toast.show(qsTr("%1 is blocked").arg(addr), () => { Mail.call("block", {addr: addr, on: false}); if (r.batch) Mail.call("undo", {batch: r.batch}) })
+        })
+    }
+    // ---- saved searches
+    readonly property var searches: Mail.settings.searches ?? []
+    function openSearch(query) { search.text = query; Mail.search(query) }
+    function saveSearch(name, query) { Mail.saveSettings({searches: searches.filter(s => s.query !== query).concat([{name: name, query: query}])}) }
+    function removeSearch(query) {
+        const was = searches
+        Mail.saveSettings({searches: was.filter(s => s.query !== query)})
+        toast.show(qsTr("Saved search removed"), () => Mail.saveSettings({searches: was}))
+    }
+    readonly property bool searchSaved: searches.some(s => s.query === Mail.query)
+    function answered(what) { toast.show(qsTr("Your answer is on its way"), what.undo) }
+    function editDraft(message) { Mail.call("edit_draft", {message: message}, (r, e) => { if (e) toast.show(e); else reopen(r.draftId) }) }
+    function importMail(folder) { importer.folder = folder; importer.open() }
+    FileDialog {
+        id: importer
+        property var folder: null
+        fileMode: FileDialog.OpenFiles
+        nameFilters: [qsTr("Email files (*.eml)"), qsTr("All files (*)")]
+        onAccepted: {
+            toast.show(qsTr("Importing…"))
+            Mail.call("import", {account: folder.account, folder: folder.id, paths: selectedFiles.map(f => Mail.localPath(f))},
+                      (r, e) => toast.show(e || (r.count === 1 ? qsTr("1 message imported") : qsTr("%1 messages imported").arg(r.count))))
+        }
+    }
+    // ---- dragging messages onto a folder
+    property var carried: [] // conversations under the pointer
+    property var carriedFrom: null // their account, or null when they are from several
+    property point carriedAt
+    readonly property var dropFolder: carried.length > 0 ? folderList.folderUnder(carriedAt) : null
+    function canTake(f) {
+        return !!f && f.id > 0 && f.account === carriedFrom && f.id !== Mail.folder && !["starred", "important", "all", "drafts", "sent"].includes(f.role)
+            && !(f.role === "inbox" && Mail.folder === -1 && Mail.query === "")
+    }
+    function carry(conv) {
+        const convs = picked[conv] ? Object.keys(picked).map(Number) : [conv]
+        const owners = convs.map(c => accountFor(c))
+        carriedFrom = owners.every(o => o === owners[0]) ? owners[0] : null
+        carried = convs
+    }
+    function dropMail() {
+        const f = dropFolder, convs = carried
+        carried = []
+        if (!f) return
+        if (!canTake(f)) {
+            if (carriedFrom === null) toast.show(qsTr("These are from different accounts. Move one account's mail at a time."))
+            else if (f.id > 0 && f.account !== carriedFrom) toast.show(qsTr("Mail can only move within its own account."))
+            return
+        }
+        const by = {inbox: "inbox", trash: "trash", spam: "spam", archive: "archive"}[f.role]
+        if (by) act(by, null, convs); else act("move", f.id, convs)
+    }
     // ---- folders
     readonly property var hidden: Mail.settings.hiddenFolders ?? []
     function readAll(folder) {
@@ -373,7 +466,13 @@ QQC2.ApplicationWindow {
         {name: qsTr("Select conversation"), keys: ["X"], run: () => pick(list.currentIndex)},
         {name: qsTr("Select all"), keys: ["Ctrl+A"], run: () => selectAll()},
         {name: qsTr("Clear selection"), keys: ["Esc"], run: () => { picked = {} }},
-        {name: qsTr("Search"), keys: ["/", "Ctrl+F"], run: () => { search.forceActiveFocus(); search.selectAll() }},
+        {name: qsTr("Pin or unpin"), keys: ["Shift+P"], run: () => { const t = targets(); pin(t, !t.every(c => stateOf(c).pinned)) }},
+        {name: qsTr("Mute or unmute"), keys: ["Shift+M"], run: () => { const t = targets(); mute(t, !t.every(c => stateOf(c).muted)) }},
+        {name: qsTr("Block sender"), keys: [], run: () => askBlock(reader.mail)},
+        {name: qsTr("Find in message"), keys: ["Ctrl+F"], run: () => reader.find()},
+        {name: qsTr("Print"), keys: ["Ctrl+P"], run: () => reader.printMail()},
+        {name: qsTr("Save this search"), keys: [], run: () => { if (Mail.query !== "" && !searchSaved) folderMenu.nameSearch(Mail.query, "") }},
+        {name: qsTr("Search"), keys: ["/"], run: () => { search.forceActiveFocus(); search.selectAll() }},
         {name: qsTr("Summarise with local AI"), keys: ["M"], run: () => reader.summarise()},
         {name: qsTr("Draft a reply with local AI"), keys: ["Shift+R"], run: () => reader.draftReply()},
         {name: qsTr("Unsubscribe"), keys: ["Shift+U"], run: () => askUnsubscribe()},
@@ -539,6 +638,12 @@ QQC2.ApplicationWindow {
                         color: Kirigami.Theme.highlightColor
                     }
                     readonly property var closed: Mail.settings.closedAccounts ?? []
+                    function folderUnder(at) {
+                        const p = mapFromItem(null, at.x, at.y)
+                        if (p.x < 0 || p.x >= width || p.y < 0 || p.y >= height) return null
+                        const row = model[indexAt(p.x + contentX, p.y + contentY)]
+                        return row && !row.header ? row : null
+                    }
                     function fold(account) {
                         const rest = closed.filter(id => id !== account)
                         Mail.saveSettings({closedAccounts: rest.length === closed.length ? rest.concat([account]) : rest})
@@ -550,6 +655,7 @@ QQC2.ApplicationWindow {
                                    unread: inboxes.reduce((n, f) => n + f.unread, 0)})
                         rows.push({id: -2, name: qsTr("Snoozed"), role: "snoozed", unread: Mail.counts.snoozed ?? 0})
                         rows.push({id: -3, name: qsTr("Drafts and outbox"), role: "outbox", unread: Mail.counts.outbox ?? 0, alert: (Mail.counts.failed ?? 0) > 0})
+                        for (const s of window.searches) rows.push({id: -100, name: s.name, role: "search", unread: 0, query: s.query})
                         for (const a of window.accounts) {
                             const shut = closed.includes(a.id)
                             rows.push({header: a.email, state: a.state, detail: a.detail, account: a.id, shut: shut,
@@ -643,14 +749,15 @@ QQC2.ApplicationWindow {
                         Component {
                             id: folderRow
                             ListRow {
-                                highlighted: Mail.query === "" && Mail.folder === modelData.id
+                                highlighted: modelData.query ? Mail.query === modelData.query : Mail.query === "" && Mail.folder === modelData.id
+                                outlined: visualFocus || window.dropFolder === modelData && window.canTake(modelData)
                                 Accessible.name: modelData.name + (modelData.unread > 0 ? ", " + modelData.unread : "")
-                                onClicked: window.goTo(modelData.id)
-                                TapHandler { acceptedButtons: Qt.RightButton; onTapped: point => folderMenu.showFolder(modelData, parent, point.position) }
+                                onClicked: modelData.query ? window.openSearch(modelData.query) : window.goTo(modelData.id)
+                                TapHandler { acceptedButtons: Qt.RightButton; onTapped: point => modelData.query ? folderMenu.showSearch(modelData, parent, point.position) : folderMenu.showFolder(modelData, parent, point.position) }
                                 icon.name: ({inbox: "mail-folder-inbox", sent: "mail-folder-sent", drafts: "document-edit",
                                              all: "archive-insert", spam: "mail-mark-junk", trash: "user-trash",
                                              starred: "starred-symbolic", important: "mail-mark-important",
-                                             archive: "archive-insert", snoozed: "clock", outbox: "mail-folder-outbox"})[modelData.role] ?? "folder"
+                                             archive: "archive-insert", snoozed: "clock", outbox: "mail-folder-outbox", search: "edit-find-mail"})[modelData.role] ?? "folder"
                                 contentItem: RowLayout {
                                     spacing: Kirigami.Units.smallSpacing
                                     Kirigami.Icon {
@@ -712,17 +819,50 @@ QQC2.ApplicationWindow {
             ColumnLayout {
                 anchors.fill: parent
                 spacing: 0
+                RowLayout {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.largeSpacing
+                spacing: Kirigami.Units.smallSpacing
                 Kirigami.SearchField {
                     id: search
                     Layout.fillWidth: true
-                    Layout.margins: Kirigami.Units.largeSpacing
                     placeholderText: qsTr("Search all mail")
+                    // Ctrl+F finds words in the open message instead. Which of the two exists depends on the KDE version.
+                    Component.onCompleted: {
+                        if ("focusSequences" in this) this["focusSequences"] = []
+                        else if ("focusSequence" in this) this["focusSequence"] = ""
+                    }
                     autoAccept: false
                     onTextChanged: searchDelay.restart()
                     onAccepted: { Mail.search(text); window.openAt(0); list.forceActiveFocus() }
                     Keys.onEscapePressed: { clear(); Mail.search(""); list.forceActiveFocus() }
                     Keys.onDownPressed: { list.forceActiveFocus(); window.openAt(0) }
                     Timer { id: searchDelay; interval: 60; onTriggered: if (search.text.trim() !== Mail.query) Mail.search(search.text) }
+                }
+                QQC2.ToolButton {
+                    objectName: "saveSearch"
+                    visible: Mail.query !== "" && !window.searchSaved
+                    icon.name: "bookmark-new"
+                    display: QQC2.AbstractButton.IconOnly
+                    text: qsTr("Save this search")
+                    onClicked: folderMenu.nameSearch(Mail.query, "")
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.text: qsTr("Keep this search in the list on the left")
+                }
+                }
+                Kirigami.InlineMessage {
+                    objectName: "updateBar"
+                    readonly property string found: Mail.update.version ?? ""
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Kirigami.Units.largeSpacing
+                    Layout.rightMargin: Kirigami.Units.largeSpacing
+                    Layout.bottomMargin: visible ? Kirigami.Units.largeSpacing : 0
+                    visible: found !== "" && Mail.settings.updateSkipped !== found
+                    text: qsTr("Lorikeet %1 is out.").arg(found)
+                    actions: [
+                        Kirigami.Action { text: qsTr("See what's new"); onTriggered: Mail.openLink(Mail.update.url) },
+                        Kirigami.Action { text: qsTr("Not now"); onTriggered: Mail.saveSettings({updateSkipped: Mail.update.version}) }
+                    ]
                 }
                 Kirigami.InlineMessage {
                     Layout.fillWidth: true
@@ -801,6 +941,8 @@ QQC2.ApplicationWindow {
                                 PickEntry { icon.name: "starred-symbolic"; text: qsTr("Star"); onTriggered: window.act("star") }
                                 PickEntry { icon.name: "clock"; text: qsTr("Snooze…"); onTriggered: commandBox.showTimes() }
                                 PickEntry { icon.name: "folder"; text: qsTr("Move to folder…"); onTriggered: commandBox.showFolders() }
+                                PickEntry { icon.name: "pin"; text: qsTr("Pin to the top"); onTriggered: window.pin(window.targets(), true) }
+                                PickEntry { icon.name: "notifications-disabled"; text: qsTr("Mute"); onTriggered: window.mute(window.targets(), true) }
                                 PickEntry { icon.name: "mail-mark-junk"; text: qsTr("Mark as spam"); onTriggered: window.act("spam") }
                             }
                         }
@@ -819,6 +961,8 @@ QQC2.ApplicationWindow {
                     boundsBehavior: Flickable.StopAtBounds
                     highlightMoveDuration: 0
                     currentIndex: -1
+                    // The mouse drags messages here; the wheel and touch still scroll. Qt before 6.9 lacks this.
+                    Component.onCompleted: if ("acceptedButtons" in this) this["acceptedButtons"] = Qt.NoButton
                     model: Mail.messages
                     QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: listBar }
                     onContentYChanged: if (contentHeight - contentY - height < 1500) Mail.loadMore()
@@ -830,7 +974,7 @@ QQC2.ApplicationWindow {
                         visible: Mail.loaded && list.count === 0
                         // [icon, heading, explanation]
                         readonly property var words: {
-                            if (Mail.query !== "") return ["search", qsTr("No messages match"), qsTr("Try fewer words, or from:name, subject:word, is:unread, has:attachment, after:2026-01-31.")]
+                            if (Mail.query !== "") return ["search", qsTr("No messages match"), qsTr("Try fewer words, or from:name, subject:word, is:unread, is:pinned, has:attachment, after:2026-01-31.")]
                             if (Mail.filter === "people") return ["mail-read", qsTr("No mail from people here"), ""]
                             if (Mail.filter === "lists") return ["mail-read", qsTr("No newsletters here"), ""]
                             if (Mail.filter === "unread") return ["mail-read", qsTr("No unread mail here"), ""]
@@ -862,15 +1006,30 @@ QQC2.ApplicationWindow {
                         highlighted: ListView.isCurrentItem || !!window.picked[mail.conv]
                         outlined: (ListView.isCurrentItem && list.activeFocus) || (rowMenu.visible && rowMenu.mail.conv === mail.conv)
                         onClicked: choose()
-                        onDoubleClicked: if (keys.modifiers & (Qt.ShiftModifier | Qt.ControlModifier)) choose(); else window.popOut(mail)
+                        onDoubleClicked: if (window.viewFolder?.role === "drafts" && Mail.query === "") return
+                                         else if (keys.modifiers & (Qt.ShiftModifier | Qt.ControlModifier)) choose(); else window.popOut(mail)
                         function choose() {
                             list.forceActiveFocus()
                             if (keys.modifiers & Qt.ShiftModifier) window.pickTo(index)
                             else if (keys.modifiers & Qt.ControlModifier) window.pick(index)
                             else if (window.inOutbox) window.openDraft(index)
+                            else if (window.viewFolder?.role === "drafts" && Mail.query === "") { list.currentIndex = index; window.editDraft(mail.id) }
                             else window.openAt(index, false, true)
                         }
                         TapHandler { acceptedButtons: Qt.RightButton; onTapped: point => rowMenu.show(row.mail, row, point.position) }
+                        opacity: window.carried.includes(mail.conv) ? 0.5 : 1
+                        DragHandler {
+                            target: null
+                            enabled: !window.inOutbox
+                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                            grabPermissions: PointerHandler.CanTakeOverFromAnything
+                            cursorShape: active ? (window.canTake(window.dropFolder) ? Qt.DragMoveCursor : Qt.ClosedHandCursor) : undefined
+                            onActiveChanged: {
+                                if (active) window.carry(row.mail.conv)
+                                else if (window.carried.length > 0) window.dropMail()
+                            }
+                            onCentroidChanged: if (active) window.carriedAt = centroid.scenePosition
+                        }
                         TapHandler { id: keys; property int modifiers: 0; acceptedButtons: Qt.LeftButton; gesturePolicy: TapHandler.DragThreshold; onPressedChanged: if (pressed) modifiers = point.modifiers }
                         Accessible.name: (mail.seen ? "" : qsTr("Unread, ")) + sender.text + ", " + mail.subject + (account ? ", " + account : "")
                         contentItem: Item {
@@ -912,6 +1071,8 @@ QQC2.ApplicationWindow {
                             Row {
                                 id: marks
                                 anchors { right: parent.right; verticalCenter: subject.verticalCenter }
+                                Kirigami.Icon { visible: !!row.mail.muted; source: "notifications-disabled"; width: 16; height: 16; opacity: 0.7 }
+                                Kirigami.Icon { visible: !!row.mail.pinned; source: "pin"; width: 16; height: 16 }
                                 Kirigami.Icon { visible: row.mail.hasFiles; source: "mail-attachment"; width: 16; height: 16 }
                                 Kirigami.Icon { visible: row.mail.flagged; source: "starred-symbolic"; width: 16; height: 16; color: Kirigami.Theme.neutralTextColor }
                             }
@@ -941,6 +1102,11 @@ QQC2.ApplicationWindow {
                 else if (name === "compose") window.compose(arg)
                 else if (name === "folder") commandBox.showFolders([conv])
                 else if (name === "unsubscribe") window.askUnsubscribe()
+                else if (name === "pin" || name === "unpin") window.pin([conv], name === "pin")
+                else if (name === "mute" || name === "unmute") window.mute([conv], name === "mute")
+                else if (name === "block") window.askBlock(mail)
+                else if (name === "edit") window.editDraft(arg)
+                else if (name === "answered") window.answered(arg)
                 else window.act(name, null, [conv])
             }
             onSay: text => toast.show(text)
@@ -948,6 +1114,8 @@ QQC2.ApplicationWindow {
             snoozeTimes: () => window.laterTimes()
             starred: window.openRow ? window.openRow.flagged : parts.some(m => m.flagged)
             seen: window.openRow ? window.openRow.seen : parts.every(m => m.seen)
+            pinned: window.openRow ? !!window.openRow.pinned : parts.some(m => m.pinned)
+            muted: window.openRow ? !!window.openRow.muted : parts.some(m => m.muted)
             inTrash: ["trash", "spam"].includes(window.viewFolder?.role)
             account: window.ownerOf(mail)
             QQC2.SplitView.fillWidth: true
@@ -1003,8 +1171,32 @@ QQC2.ApplicationWindow {
         Entry { visible: ["trash", "spam", "archive", "all"].includes(rowMenu.role); icon.name: "mail-folder-inbox"; text: qsTr("Move to Inbox"); onTriggered: window.act("inbox", null, rowMenu.convs) }
         Entry { visible: !window.inOutbox; icon.name: "folder"; text: qsTr("Move to folder…"); onTriggered: commandBox.showFolders(rowMenu.convs) }
         Entry { visible: !window.inOutbox; icon.name: "clock"; text: qsTr("Snooze…"); onTriggered: commandBox.showTimes(rowMenu.convs) }
+        Entry { visible: !window.inOutbox; icon.name: "pin"; text: rowMenu.mail.pinned ? qsTr("Unpin") : qsTr("Pin to the top"); onTriggered: window.pin(rowMenu.convs, !rowMenu.mail.pinned) }
+        Entry { visible: !window.inOutbox; icon.name: rowMenu.mail.muted ? "notifications" : "notifications-disabled"; text: rowMenu.mail.muted ? qsTr("Stop muting") : qsTr("Mute"); onTriggered: window.mute(rowMenu.convs, !rowMenu.mail.muted) }
+        Entry { visible: !window.inOutbox && rowMenu.convs.length === 1 && rowMenu.role !== "sent"; icon.name: "im-ban-user"; text: qsTr("Block sender…"); onTriggered: window.askBlock(rowMenu.mail) }
         Entry { visible: !window.inOutbox && rowMenu.role !== "spam"; icon.name: "mail-mark-junk"; text: qsTr("Mark as spam"); onTriggered: window.act("spam", null, rowMenu.convs) }
         Entry { visible: rowMenu.role !== "trash"; icon.name: "edit-delete"; text: qsTr("Delete"); onTriggered: window.act("trash", null, rowMenu.convs) }
+    }
+
+    // What is being dragged, beside the pointer.
+    Rectangle {
+        objectName: "carried"
+        visible: window.carried.length > 0
+        z: 20
+        x: Math.min(window.carriedAt.x + 14, window.width - width - 4)
+        y: Math.min(window.carriedAt.y + 10, window.height - height - 4)
+        width: load.implicitWidth + Kirigami.Units.largeSpacing * 2
+        height: load.implicitHeight + Kirigami.Units.smallSpacing * 2
+        radius: Kirigami.Units.cornerRadius
+        color: Kirigami.Theme.backgroundColor
+        border.color: window.canTake(window.dropFolder) ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
+        QQC2.Label {
+            id: load
+            anchors.centerIn: parent
+            readonly property string what: window.carried.length === 1 ? qsTr("1 conversation") : qsTr("%1 conversations").arg(window.carried.length)
+            text: window.canTake(window.dropFolder) ? qsTr("Move to %1").arg(window.dropFolder.name) : what
+            textFormat: Text.PlainText
+        }
     }
 
     // ---- what just happened, with a way back

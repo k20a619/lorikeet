@@ -44,7 +44,7 @@ impl From<rusqlite::Error> for Trouble {
         Trouble::Net(format!("local store: {e}"))
     }
 }
-type Res<T> = Result<T, Trouble>;
+pub type Res<T> = Result<T, Trouble>;
 
 #[derive(Default)]
 struct Signal {
@@ -65,7 +65,7 @@ impl Signal {
 
 pub struct Runner {
     pub account: Account,
-    hub: Arc<Hub>,
+    pub(crate) hub: Arc<Hub>,
     stop: AtomicBool,
     state: Mutex<(&'static str, String)>,
     retry: Signal,
@@ -76,6 +76,10 @@ pub struct Runner {
     /// What to keep on this PC was changed.
     rekeep: AtomicBool,
     trimmed: Mutex<Option<Instant>>,
+    /// Drafts aren't sent to the server before this.
+    pub(crate) drafts_after: Mutex<Instant>,
+    /// Drafts that can't be sent there as they are now: (id, last change).
+    pub(crate) drafts_left: Mutex<HashSet<(i64, i64)>>,
     /// What separates nested folder names on this server.
     separator: Mutex<String>,
 }
@@ -111,6 +115,8 @@ impl Runner {
             check: AtomicBool::new(false),
             rekeep: AtomicBool::new(false),
             trimmed: Mutex::default(),
+            drafts_after: Mutex::new(Instant::now()),
+            drafts_left: Mutex::default(),
             separator: Mutex::default(),
         });
         let (a, b, c) = (r.clone(), r.clone(), r.clone());
@@ -141,6 +147,10 @@ impl Runner {
     pub fn write_now(&self) {
         self.write.raise();
     }
+    /// Has the other folders looked at soon.
+    pub fn work_now(&self) {
+        self.work.raise();
+    }
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
@@ -166,11 +176,11 @@ impl Runner {
             self.hub.send_state();
         }
     }
-    fn db(&self) -> &Db {
+    pub(crate) fn db(&self) -> &Db {
         &self.hub.db
     }
 
-    fn connect(&self) -> Res<Conn> {
+    pub(crate) fn connect(&self) -> Res<Conn> {
         if self.account.kind == "outlook" {
             let r = sign_in(&self.account, &oauth::token(&self.account.email, oauth::MAIL)?);
             if let Err(Error::Auth(_)) = r {
@@ -353,6 +363,7 @@ impl Runner {
                 self.sync_folder(&mut c, &mut f.clone())?;
             }
         }
+        self.drop_finished_drafts(&mut c)?;
         let end = Instant::now() + FILL_TIME;
         for f in folders.iter().filter(|f| keep::counts(f)) {
             self.fill_bodies(&mut c, f, rule, Some(end))?;
@@ -385,6 +396,7 @@ impl Runner {
                 std::thread::sleep(Duration::from_secs(2));
             }
             self.send_mail(&mut conn);
+            self.sync_drafts(&mut conn);
         }
     }
 
@@ -483,7 +495,8 @@ impl Runner {
                     }
                 }
             };
-            let ready = match compose::build(&d, &self.account.name, &self.account.email) {
+            let sender = crate::alias::sender(self.db(), &self.account, &d);
+            let ready = match sender.and_then(|s| Ok((compose::build(&d, &s.0, &s.1)?, s.1))) {
                 Ok(r) => r,
                 Err(e) => {
                     failed("failed", &e);
@@ -498,10 +511,11 @@ impl Runner {
                 password: &password,
                 token: false,
             };
+            let (ready, from) = ready;
             let result = if self.account.kind == "outlook" {
                 self.send_outlook(server, &ready, &d.bcc)
             } else {
-                smtp::send(&server, &self.account.email, &ready.recipients, &ready.raw)
+                smtp::send(&server, &from, &ready.recipients, &ready.raw)
             };
             match result {
                 Ok(()) => {
@@ -579,7 +593,7 @@ impl Runner {
             Some((c, _)) => c,
             None => self.connect().map_err(|_| "no connection".to_string())?,
         };
-        c.append(&path, raw).map_err(|e| e.to_string())?;
+        c.append(&path, raw, "\\Seen", None).map_err(|e| e.to_string())?;
         *slot = Some((c, SystemTime::now()));
         Ok(())
     }
@@ -673,6 +687,7 @@ impl Runner {
                     return Ok(());
                 }
                 c.rename(&f.path, &to).map_err(said)?;
+                crate::rules::renamed(db, me, &f.path, &to, &sep);
                 db.renamed(me, &f.path, &to, &sep).map_err(store)
             }
             ("delete", Some(f)) => {
@@ -802,7 +817,13 @@ impl Runner {
         if ids.is_empty() {
             return Ok(());
         }
-        self.hub.new_mail(self.account.id, ids);
+        // Rules, blocked senders and muted conversations come first, so those never make a sound.
+        let (ids, changed) = crate::rules::apply(self.db(), ids, true);
+        if changed > 0 {
+            self.hub.changed();
+            self.write_now();
+        }
+        self.hub.new_mail(self.account.id, &ids);
         let inbox = self.db().folders(self.account.id)?.into_iter().find(|f| f.role == "inbox");
         if let (Some(f), true) = (inbox, ids.len() <= 20) {
             self.fill_bodies(c, &f, keep::rule(self.db(), self.account.id).first(ids.len() as i64), None)?;

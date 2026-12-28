@@ -2,22 +2,30 @@
 //! JSON object per line: requests carry an `id`, and pushed updates carry an `event`.
 mod account;
 mod ai;
+mod alias;
 mod compose;
 mod db;
+mod drafts;
+mod files;
+mod guard;
 mod imap;
+mod invite;
 mod keep;
 mod mime;
 mod net;
 mod oauth;
+mod rules;
 mod secret;
 mod smtp;
+mod tray;
+mod updates;
 mod view;
 
 use account::Runner;
 use compose::Draft;
 use db::Db;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -57,6 +65,8 @@ pub struct Hub {
     change_pending: AtomicBool,
     /// The attempt number of the last sign-in someone cancelled.
     cancelled: AtomicI64,
+    /// Drafts that are being written in a window right now.
+    open_drafts: Mutex<HashSet<i64>>,
 }
 
 impl Hub {
@@ -73,7 +83,7 @@ impl Hub {
         // New accounts go last until someone moves them.
         let order = self.db.setting("accountOrder");
         list.sort_by_key(|a| order.as_array().and_then(|o| o.iter().position(|id| *id == a["id"])).unwrap_or(usize::MAX));
-        json!({"event": "state", "accounts": list, "version": env!("CARGO_PKG_VERSION")})
+        json!({"event": "state", "accounts": list, "version": env!("CARGO_PKG_VERSION"), "update": self.update()})
     }
     pub fn send_state(&self) {
         self.broadcast(&self.state());
@@ -100,18 +110,34 @@ impl Hub {
             return;
         }
         if !preview {
-            let title = if rows.len() == 1 { "New message".into() } else { format!("{} new messages", rows.len()) };
+            let title = if rows.len() == 1 { self.word("New message") } else { self.many(rows.len()) };
             self.notify(title, String::new(), rows[0]["id"].as_i64().filter(|_| rows.len() == 1), None);
         } else if rows.len() > 4 {
-            self.notify(format!("{} new messages", rows.len()), String::new(), None, None);
+            self.notify(self.many(rows.len()), String::new(), None, None);
         } else {
             for r in rows {
                 let name = r["fromName"].as_str().filter(|s| !s.is_empty());
-                let from = name.or(r["fromAddr"].as_str()).unwrap_or("New mail").to_string();
-                let subject = r["subject"].as_str().filter(|s| !s.is_empty()).unwrap_or("(no subject)");
-                self.notify(from, subject.to_string(), r["id"].as_i64(), r["conv"].as_i64());
+                let from = name.or(r["fromAddr"].as_str()).unwrap_or("Lorikeet").to_string();
+                let subject =
+                    r["subject"].as_str().filter(|s| !s.is_empty()).map_or_else(|| self.word("(no subject)"), str::to_string);
+                self.notify(from, subject, r["id"].as_i64(), r["conv"].as_i64());
             }
         }
+    }
+    /// One of the engine's own phrases in the language of the window, which hands them over when it starts.
+    pub fn word(&self, english: &str) -> String {
+        self.db.setting("words")[english].as_str().filter(|s| !s.is_empty()).unwrap_or(english).to_string()
+    }
+    fn many(&self, n: usize) -> String {
+        self.word("%1 new messages").replace("%1", &n.to_string())
+    }
+    /// Changes settings from outside the window, and lets the window know.
+    pub fn set(self: &Arc<Self>, values: Value) {
+        let _ = self.db.save_settings(&values);
+        self.broadcast(&json!({"event": "settings"}));
+    }
+    pub fn check_all(&self) {
+        self.runners.lock().unwrap().values().for_each(|r| r.check_now());
     }
     /// Asks the live connection to compare the inbox again after a refused change.
     pub fn resync(self: &Arc<Self>, account: i64) {
@@ -125,7 +151,7 @@ impl Hub {
     }
     pub fn send_failed(self: &Arc<Self>, subject: &str, why: &str) {
         self.broadcast(&json!({"event": "send_failed", "subject": subject, "error": why}));
-        self.notify(format!("Not sent: {subject}"), why.to_string(), None, None);
+        self.notify(self.word("Not sent: %1").replace("%1", subject), why.to_string(), None, None);
     }
     fn act(self: &Arc<Self>, action: &str, convs: &[i64], view: i64, dest: Option<i64>) -> Result<i64, String> {
         let hold = self.db.setting("undoSeconds").as_i64().unwrap_or(8).clamp(0, 60);
@@ -143,21 +169,38 @@ impl Hub {
     }
     /// Once a second: due actions and mail, snoozed conversations and unanswered messages.
     fn clock(self: Arc<Self>) {
+        let mut tray = None;
+        let mut n = 0u64;
         loop {
             std::thread::sleep(Duration::from_secs(1));
+            n += 1;
+            if n % 3 == 0 {
+                tray::tick(&self, &mut tray);
+                for r in self.runners.lock().unwrap().values().filter(|r| r.has_drafts_to_sync()) {
+                    r.write_now();
+                }
+            }
+            if n % 600 == 60 {
+                self.look_for_update();
+            }
             self.wake_writers();
             for id in self.db.purge_drafts().unwrap_or_default() {
                 let _ = std::fs::remove_dir_all(outbox_dir(id));
             }
             for m in self.db.wake().unwrap_or_default() {
                 let subject = m["subject"].as_str().unwrap_or_default().to_string();
-                self.notify("Back in your inbox".into(), subject, m["id"].as_i64(), m["conv"].as_i64());
+                self.notify_if_awake(self.word("Back in your inbox"), subject, m["id"].as_i64(), m["conv"].as_i64());
                 self.changed();
             }
             for (subject, open) in self.db.unanswered().unwrap_or_default() {
                 self.broadcast(&json!({"event": "no_reply", "subject": subject, "id": open}));
-                self.notify("No reply yet".into(), subject, open, None);
+                self.notify_if_awake(self.word("No reply yet"), subject, open, None);
             }
+        }
+    }
+    fn notify_if_awake(self: &Arc<Self>, title: String, text: String, id: Option<i64>, conv: Option<i64>) {
+        if !quiet_now(&self.db) {
+            self.notify(title, text, id, conv);
         }
     }
     fn notify(self: &Arc<Self>, title: String, text: String, id: Option<i64>, conv: Option<i64>) {
@@ -170,7 +213,7 @@ impl Hub {
             let text = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
             let mut n = notify_rust::Notification::new();
             if conv.is_some() {
-                n.action("archive", "Archive").action("read", "Mark read");
+                n.action("archive", &hub.word("Archive")).action("read", &hub.word("Mark read"));
             }
             let shown = n
                 .appname("Lorikeet")
@@ -179,7 +222,7 @@ impl Hub {
                 .hint(notify_rust::Hint::Category("email.arrived".into()))
                 .summary(&title)
                 .body(&text)
-                .action("default", "Open")
+                .action("default", &hub.word("Open"))
                 .show();
             if let Ok(h) = shown {
                 h.wait_for_action(|a| match (a, conv) {
@@ -193,14 +236,26 @@ impl Hub {
         });
     }
     fn open_window(&self, id: Option<i64>) {
+        self.show_window(id, false, None);
+    }
+    /// Brings the window up, at a message or with a new one to write. `token` is the desktop's permission
+    /// to come to the front.
+    pub fn show_window(&self, id: Option<i64>, compose: bool, token: Option<&str>) {
         if !self.clients.lock().unwrap().is_empty() {
-            self.broadcast(&json!({"event": "open", "id": id}));
+            self.broadcast(&json!({"event": "open", "id": id, "compose": compose, "token": token}));
             return;
         }
         let Some(exe) = std::env::current_exe().ok().map(|p| p.with_file_name("lorikeet")) else { return };
         // Started outside this service, so restarting the engine never closes the window.
         let mut cmd = std::process::Command::new("systemd-run");
-        cmd.args(["--user", "--quiet", "--collect"]).arg(exe);
+        cmd.args(["--user", "--quiet", "--collect"]);
+        if let Some(t) = token {
+            cmd.arg(format!("--setenv=XDG_ACTIVATION_TOKEN={t}"));
+        }
+        cmd.arg(exe);
+        if compose {
+            cmd.arg("--compose");
+        }
         if let Some(id) = id {
             cmd.args(["--message", &id.to_string()]);
         }
@@ -219,6 +274,14 @@ impl Hub {
     }
 
     fn message(&self, id: i64) -> Result<Value, String> {
+        let mut m = self.plain_message(id)?;
+        let reply_to = self.db.envelope(id).ok().flatten().map(|e| e.2).unwrap_or_default();
+        m["warnings"] = json!(guard::warnings(&self.db, &m, &reply_to, &alias::mine(&self.db)));
+        m["falseLinks"] = json!(guard::false_links(m["html"].as_str().unwrap_or_default()));
+        m["unfinished"] = json!(self.db.is_draft(id).unwrap_or(false));
+        Ok(m)
+    }
+    fn plain_message(&self, id: i64) -> Result<Value, String> {
         let gone = || "This message is no longer here.".to_string();
         let m = self.db.message(id).map_err(|e| e.to_string())?.ok_or_else(gone)?;
         if m["ready"] == true {
@@ -240,35 +303,6 @@ impl Hub {
         let r = self.runners.lock().unwrap().get(&account).cloned();
         r.ok_or("That account was removed.")?.download(&path, uid)
     }
-    fn save_file(&self, id: i64, index: usize) -> Result<Value, String> {
-        let raw = self.raw(id)?;
-        let (name, data) = mime::attachment(&raw, index).ok_or("That file isn't in the message.")?;
-        let dir = std::env::var_os("LORIKEET_DOWNLOADS").map(PathBuf::from).or_else(|| {
-            let out = std::process::Command::new("xdg-user-dir").arg("DOWNLOAD").output().ok()?;
-            Some(PathBuf::from(String::from_utf8(out.stdout).ok()?.trim()))
-        });
-        let dir = dir.filter(|d| d.is_dir()).ok_or("Your Downloads folder wasn't found.")?;
-        let name = mime::safe_name(&name);
-        let (stem, ext) = match name.rsplit_once('.') {
-            Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
-            _ => (name.clone(), String::new()),
-        };
-        for n in 0..1000 {
-            let file = if n == 0 { name.clone() } else { format!("{stem} ({n}){ext}") };
-            let path = dir.join(file);
-            // create_new never overwrites a file or follows a planted link.
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(mut f) => {
-                    f.write_all(&data).map_err(|e| e.to_string())?;
-                    return Ok(json!({"path": path}));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e.to_string()),
-            }
-        }
-        Err("Too many files with that name.".into())
-    }
-
     /// Fails when the person cancelled this sign-in while it was being checked.
     fn still_wanted(&self, q: &Value) -> Result<(), String> {
         let n = q["attempt"].as_i64().unwrap_or(0);
@@ -422,7 +456,8 @@ impl Hub {
         let (d, ..) = self.db.draft(id).map_err(|e| e.to_string())?.ok_or("That draft is gone.")?;
         let account = self.db.accounts().map_err(|e| e.to_string())?.into_iter().find(|a| a.id == d.account);
         let account = account.ok_or("Pick an account to send from.")?;
-        compose::build(&d, &account.name, &account.email)?;
+        let (name, addr) = alias::sender(&self.db, &account, &d)?;
+        compose::build(&d, &name, &addr)?;
         let hold = self.db.setting("undoSeconds").as_i64().unwrap_or(8).clamp(0, 60);
         let due = q["sendAt"].as_i64().filter(|t| *t > view::now()).unwrap_or(view::now() + hold);
         self.db.move_draft(id, &["draft"], "queued", due, "").map_err(|e| e.to_string())?;
@@ -432,11 +467,13 @@ impl Hub {
 
     /// A ready-to-edit reply or forward.
     fn reply(&self, id: i64, mode: &str) -> Result<Value, String> {
-        let m = self.message(id)?;
+        let m = self.plain_message(id)?;
         let (mid, refs, reply_to, _) =
             self.db.envelope(id).map_err(|e| e.to_string())?.ok_or("This message is no longer here.")?;
         let t = |k: &str| m[k].as_str().unwrap_or_default();
-        let me: Vec<String> = self.db.accounts().map_err(|e| e.to_string())?.into_iter().map(|a| a.email).collect();
+        let me = alias::mine(&self.db);
+        let account = m["account"].as_i64().unwrap_or(0);
+        let main = self.db.accounts().map_err(|e| e.to_string())?.into_iter().find(|a| a.id == account).map(|a| a.email);
         let mine = |a: &str| me.iter().any(|x| x.eq_ignore_ascii_case(a));
         let show = |(n, a): &(String, String)| {
             if n.is_empty() {
@@ -448,7 +485,9 @@ impl Hub {
         let from = (t("fromName").to_string(), t("fromAddr").to_string());
         let who = if from.0.is_empty() { from.1.clone() } else { from.0.clone() };
         let date = q_date(m["date"].as_i64().unwrap_or(0));
-        let mut d = Draft { account: m["account"].as_i64().unwrap_or(0), ..Default::default() };
+        // An answer comes from the address the message was sent to.
+        let from_alias = alias::addressed(&self.db, account, main.as_deref().unwrap_or(""), t("to"));
+        let mut d = Draft { account, from: from_alias, ..Default::default() };
         if mode == "forward" {
             d.subject = compose::prefixed("Fwd:", t("subject"));
             d.quote = format!(
@@ -492,6 +531,109 @@ impl Hub {
         Ok(json!({"draft": d}))
     }
 
+    fn invite(&self, id: i64) -> Result<Value, String> {
+        let ics = invite::find(&self.raw(id)?).ok_or("There is no invitation in this message.")?;
+        let mut v = invite::read(&ics, &alias::mine(&self.db));
+        v["answered"] = self.db.setting("answers")[v_key(&ics)].clone();
+        Ok(v)
+    }
+    /// Tells the organizer who is coming. It goes out like any other message, so it can be undone.
+    fn answer_invite(self: &Arc<Self>, id: i64, how: &str) -> Result<Value, String> {
+        let word = match how {
+            "ACCEPTED" => "Accepted",
+            "TENTATIVE" => "Tentative",
+            "DECLINED" => "Declined",
+            // The answer was undone before it went out.
+            "" => {
+                let ics = invite::find(&self.raw(id)?).ok_or("There is no invitation in this message.")?;
+                let mut answers = self.db.setting("answers").as_object().cloned().unwrap_or_default();
+                answers.remove(&v_key(&ics));
+                self.db.save_settings(&json!({"answers": answers})).map_err(|e| e.to_string())?;
+                return Ok(json!({}));
+            }
+            _ => return Err("Unknown answer.".into()),
+        };
+        let ics = invite::find(&self.raw(id)?).ok_or("There is no invitation in this message.")?;
+        let v = invite::read(&ics, &alias::mine(&self.db));
+        if v["canAnswer"] != true {
+            return Err("This invitation can't be answered.".into());
+        }
+        let account = self.db.message(id).map_err(|e| e.to_string())?.and_then(|m| m["account"].as_i64());
+        let account = self.db.accounts().map_err(|e| e.to_string())?.into_iter().find(|a| Some(a.id) == account);
+        let account = account.ok_or("No such account.")?;
+        let me = v["me"]["addr"].as_str().unwrap_or_default().to_string();
+        let mut d = Draft { account: account.id, from: me.clone(), ..Default::default() };
+        // Invited at an address of another account: the answer still names that address.
+        let name = match alias::sender(&self.db, &account, &d) {
+            Ok((name, _)) => name,
+            Err(_) => {
+                d.from.clear();
+                account.name.clone()
+            }
+        };
+        d.calendar = invite::answer(&ics, &me, &name, how, view::now()).ok_or("This invitation can't be answered.")?;
+        d.to = v["organizer"]["addr"].as_str().unwrap_or_default().into();
+        d.subject = format!("{word}: {}", v["title"].as_str().unwrap_or_default());
+        d.body = format!("{word}: {}", v["title"].as_str().unwrap_or_default());
+        let r = self.send(&json!({"draft": d}))?;
+        let mut answers = self.db.setting("answers").as_object().cloned().unwrap_or_default();
+        if answers.len() > 500 {
+            answers.clear();
+        }
+        answers.insert(v_key(&ics), json!(how));
+        self.db.save_settings(&json!({"answers": answers})).map_err(|e| e.to_string())?;
+        Ok(r)
+    }
+
+    /// Brings the Outlook address book here. Asks for permission in the browser the first time.
+    fn outlook_contacts(&self, q: &Value) -> Result<Value, String> {
+        let r = self.runner(q)?;
+        let me = &r.account.email;
+        if r.account.kind != "outlook" {
+            return Err("This account has no address book to import.".into());
+        }
+        if q["finish"] == true {
+            let s = oauth::finish()?;
+            if s.email != *me {
+                return Err(format!("You signed in as {}, but this account is {me}. Try again with that address.", s.email));
+            }
+            secret::set(me, &s.secret).map_err(|e| format!("Your wallet couldn't save the sign-in ({e})."))?;
+            oauth::forget(me);
+        }
+        let token = match oauth::token(me, oauth::CONTACTS) {
+            Ok(t) => t,
+            // Not allowed yet: the window opens this page, then asks again with "finish".
+            Err(oauth::Fail::Ended(_)) if q["finish"] != true => {
+                let own = self.db.setting("microsoftAppId").as_str().unwrap_or_default().to_string();
+                let app = if own.is_empty() { oauth::built_in_app() } else { own };
+                return Ok(json!({"url": oauth::start(&app, me, true)?}));
+            }
+            Err(oauth::Fail::Ended(_)) => return Err("Microsoft didn't allow reading your contacts.".into()),
+            Err(oauth::Fail::Wallet) => return Err("Your wallet is locked.".into()),
+            Err(oauth::Fail::Net(_)) => return Err("Couldn't reach Microsoft. Check your connection and try again.".into()),
+        };
+        let base = oauth::graph_base();
+        let mut url = format!("{base}/v1.0/me/contacts?$select=displayName,emailAddresses&$top=200");
+        let mut list = Vec::new();
+        for _ in 0..100 {
+            let answer = net::get(&url, &format!("Authorization: Bearer {token}\r\n"));
+            let Ok((200, body)) = answer else { return Err("Microsoft didn't hand over your contacts. Try again later.".into()) };
+            let v: Value = serde_json::from_slice(&body).unwrap_or_default();
+            for c in v["value"].as_array().into_iter().flatten() {
+                for a in c["emailAddresses"].as_array().into_iter().flatten() {
+                    let text = |v: &Value| v.as_str().unwrap_or_default().trim().to_string();
+                    list.push((text(&c["displayName"]), text(&a["address"])));
+                }
+            }
+            match v["@odata.nextLink"].as_str().filter(|u| u.starts_with(&format!("{base}/"))) {
+                Some(u) => url = u.replace(' ', "%20"),
+                None => break,
+            }
+        }
+        let new = self.db.add_contacts(&list).map_err(|e| e.to_string())?;
+        Ok(json!({"count": list.len(), "new": new}))
+    }
+
     fn unsubscribe(self: &Arc<Self>, id: i64) -> Result<Value, String> {
         let (.., link) = self.db.envelope(id).map_err(|e| e.to_string())?.ok_or("This message is no longer here.")?;
         let links: Vec<&str> = link.split('<').skip(1).filter_map(|p| p.split_once('>')).map(|p| p.0.trim()).collect();
@@ -526,7 +668,7 @@ impl Hub {
         let mut room = 16000usize;
         // Newest first, so a long conversation loses its oldest part.
         for r in rows.iter().rev() {
-            let m = self.message(r["id"].as_i64().unwrap_or(0))?;
+            let m = self.plain_message(r["id"].as_i64().unwrap_or(0))?;
             let text: String =
                 m["text"].as_str().unwrap_or_default().lines().filter(|l| !l.starts_with('>')).collect::<Vec<_>>().join("\n");
             let text: String = text.trim().chars().take(room.min(6000)).collect();
@@ -647,6 +789,63 @@ impl Hub {
                 self.changed();
                 Ok(json!({}))
             }
+            "pin" | "mute" => {
+                let convs: Vec<i64> = q["convs"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+                let on = q["on"].as_bool().unwrap_or(true);
+                if q["cmd"] == "pin" { self.db.pin(&convs, on) } else { self.db.mute(&convs, on) }.map_err(e)?;
+                self.changed();
+                Ok(json!({}))
+            }
+            "block" => {
+                let who = q["addr"].as_str().unwrap_or_default().trim().to_lowercase();
+                if !who.contains('@') || alias::mine(&self.db).contains(&who) {
+                    return Err("That address can't be blocked.".into());
+                }
+                let mut list = self.db.setting("blocked").as_array().cloned().unwrap_or_default();
+                list.retain(|x| x.as_str() != Some(&who));
+                let on = q["on"].as_bool().unwrap_or(true);
+                if on {
+                    list.push(json!(who));
+                }
+                self.db.save_settings(&json!({"blocked": list})).map_err(e)?;
+                self.broadcast(&json!({"event": "settings"}));
+                let convs = if on { rules::from_sender(&self.db, &who) } else { vec![] };
+                if convs.is_empty() {
+                    return Ok(json!({}));
+                }
+                Ok(json!({"batch": self.act("spam", &convs, view::INBOX, None)?, "convs": convs}))
+            }
+            "run_rules" => {
+                let n = rules::run_all(&self.db);
+                self.wake_writers();
+                self.changed();
+                Ok(json!({"count": n}))
+            }
+            "open_file" => self.open_file(id()?, q["index"].as_u64().unwrap_or(0) as usize),
+            "preview" => self.preview(id()?, q["index"].as_u64().unwrap_or(0) as usize),
+            "save_all" => self.save_all(id()?),
+            "headers" => self.headers(id()?),
+            "export" => self.export(id()?, q["path"].as_str().unwrap_or_default()),
+            "import" => {
+                let paths: Vec<String> =
+                    q["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)).collect();
+                self.import(self.runner(q)?, q["folder"].as_i64().unwrap_or(0), &paths)
+            }
+            "import_contacts" => self.import_contacts(q["path"].as_str().unwrap_or_default()),
+            "outlook_contacts" => self.outlook_contacts(q),
+            "invite" => self.invite(id()?),
+            "answer_invite" => self.answer_invite(id()?, q["answer"].as_str().unwrap_or_default()),
+            "invite_file" => self.invite_file(id()?),
+            "edit_draft" => self.edit_draft(id()?),
+            "draft_open" => {
+                let (draft, mut open) = (q["draftId"].as_i64().unwrap_or(0), self.open_drafts.lock().unwrap());
+                if q["open"].as_bool().unwrap_or(true) {
+                    open.insert(draft);
+                } else {
+                    open.remove(&draft);
+                }
+                Ok(json!({}))
+            }
             "counts" => self.db.counts().map_err(e),
             "contacts" => self.db.contacts(q["typed"].as_str().unwrap_or_default(), 8).map(Value::Array).map_err(e),
             "settings" => self.db.settings().map_err(e).map(|mut s| {
@@ -737,13 +936,13 @@ impl Hub {
             "ai_models" => ai::installed().map(|m| json!(m)).ok_or("Ollama isn't running.".into()),
             "search" => self.db.search(q["query"].as_str().unwrap_or_default(), 300).map(Value::Array).map_err(e),
             "message" => self.message(id()?),
-            "save" => self.save_file(id()?, q["index"].as_u64().unwrap_or(0) as usize),
+            "save" => self.save_file(id()?, q["index"].as_u64().unwrap_or(0) as usize, q["path"].as_str()),
             "add_account" => self.add_account(q),
             "microsoft_start" => {
                 let client = q["clientId"].as_str().unwrap_or_default().trim().to_lowercase();
                 // Empty means Lorikeet's own registration.
                 let app = if client.is_empty() { oauth::built_in_app() } else { client.clone() };
-                let url = oauth::start(&app, q["email"].as_str().unwrap_or_default().trim())?;
+                let url = oauth::start(&app, q["email"].as_str().unwrap_or_default().trim(), false)?;
                 self.db.save_settings(&json!({"microsoftAppId": client})).map_err(e)?;
                 Ok(json!({"url": url}))
             }
@@ -781,7 +980,36 @@ fn worth_a_notification(db: &Db, account: i64, mut rows: Vec<Value>) -> (Vec<Val
     if set("notifyPeopleOnly", false) {
         rows.retain(|r| r["bulk"] == false);
     }
+    if set("notifyChosenOnly", false) {
+        let chosen = db.setting("notifyFrom");
+        rows.retain(|r| rules::listed(&chosen, r["fromAddr"].as_str().unwrap_or_default()));
+    }
+    if quiet_now(db) {
+        rows.clear();
+    }
     (rows, set("notifyPreview", true))
+}
+
+/// Whether it's within the hours chosen for no notifications. They may run past midnight.
+fn quiet_now(db: &Db) -> bool {
+    let unix = view::now();
+    // SAFETY: the struct is plain data owned by this call.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&unix, &mut tm);
+        tm
+    };
+    in_quiet_hours(&db.setting("quietHours"), i64::from(tm.tm_hour * 60 + tm.tm_min))
+}
+fn in_quiet_hours(set: &Value, minute: i64) -> bool {
+    let (from, to) = (set["from"].as_i64().unwrap_or(22 * 60), set["to"].as_i64().unwrap_or(7 * 60));
+    set["on"] == true && if from <= to { (from..to).contains(&minute) } else { minute >= from || minute < to }
+}
+
+/// What an answered invitation is remembered by.
+fn v_key(ics: &str) -> String {
+    let find = |k: &str| ics.lines().find(|l| l.starts_with(k)).unwrap_or_default().trim().to_string();
+    format!("{} {}", find("UID"), find("SEQUENCE"))
 }
 
 /// "Friday 25 December 2026 at 10:00" in local time, for the line above a quoted message.
@@ -823,6 +1051,20 @@ fn serve(hub: Arc<Hub>, stream: UnixStream) {
                 | "rewrite"
                 | "ai_models"
                 | "storage"
+                | "run_rules"
+                | "open_file"
+                | "preview"
+                | "save_all"
+                | "headers"
+                | "export"
+                | "import"
+                | "import_contacts"
+                | "outlook_contacts"
+                | "invite"
+                | "answer_invite"
+                | "invite_file"
+                | "edit_draft"
+                | "block"
                 | "create_folder"
                 | "rename_folder"
                 | "delete_folder"
@@ -842,7 +1084,11 @@ fn serve(hub: Arc<Hub>, stream: UnixStream) {
             work();
         }
     }
-    hub.clients.lock().unwrap().retain(|c| !Arc::ptr_eq(c, &client));
+    let mut left = hub.clients.lock().unwrap();
+    left.retain(|c| !Arc::ptr_eq(c, &client));
+    if left.is_empty() {
+        hub.open_drafts.lock().unwrap().clear();
+    }
 }
 
 fn main() {
@@ -868,7 +1114,9 @@ fn main() {
         runners: Mutex::default(),
         change_pending: AtomicBool::new(false),
         cancelled: AtomicI64::new(0),
+        open_drafts: Mutex::default(),
     });
+    files::clear_opened();
     hub.db.settle_interrupted().expect("outbox loads");
     let drafts = hub.db.draft_ids().expect("outbox loads");
     for d in std::fs::read_dir(dir.join("outbox")).into_iter().flatten().flatten() {
@@ -905,6 +1153,18 @@ mod tests {
         assert_eq!(count(json!({"mutedAccounts": [a + 1]})), (1, false));
         assert_eq!(count(json!({"mutedAccounts": [a]})).0, 0);
         assert_eq!(count(json!({"mutedAccounts": [], "notify": false})).0, 0);
+        assert_eq!(
+            count(json!({"notify": true, "notifyPeopleOnly": false, "notifyChosenOnly": true, "notifyFrom": ["x@y.org"]})).0,
+            0
+        );
+        let q = |from: i64, to: i64, m: i64| in_quiet_hours(&json!({"on": true, "from": from, "to": to}), m);
+        assert!(q(1320, 420, 1380) && q(1320, 420, 60) && !q(1320, 420, 420) && !q(1320, 420, 720));
+        assert!(
+            q(60, 120, 60)
+                && !q(60, 120, 120)
+                && !in_quiet_hours(&json!({"from": 0, "to": 1440}), 5)
+                && !in_quiet_hours(&Value::Null, 5)
+        );
     }
 }
 

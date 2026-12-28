@@ -9,3 +9,12 @@ Icon=lorikeet
 Categories=Network;Email;Qt;KDE;
 StartupNotify=true
 StartupWMClass=lorikeet
+Actions=compose;
+
+[Desktop Action compose]
+Name=New message
+Name[de]=Neue Nachricht
+Name[es]=Mensaje nuevo
+Name[fr]=Nouveau message
+Icon=mail-message-new
+Exec=@LIB@/lorikeet --compose

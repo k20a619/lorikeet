@@ -151,6 +151,14 @@ fn complete_len(b: &[u8]) -> Option<usize> {
     }
 }
 
+/// "25-Dec-2026 10:00:00 +0000"
+fn internal_date(unix: i64) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let d = mail_parser::DateTime::from_timestamp(unix.max(0));
+    let month = MONTHS[(d.month as usize).clamp(1, 12) - 1];
+    format!("{:02}-{month}-{:04} {:02}:{:02}:{:02} +0000", d.day, d.year, d.hour, d.minute, d.second)
+}
+
 pub fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -476,10 +484,12 @@ impl Conn {
         Ok(out)
     }
 
-    pub fn append(&mut self, path: &str, raw: &[u8]) -> Result<()> {
+    /// Adds a message to a folder. `date` is when it counts as received; None means now.
+    pub fn append(&mut self, path: &str, raw: &[u8], flags: &str, date: Option<i64>) -> Result<()> {
         self.tag += 1;
         let tag = format!("K{}", self.tag);
-        self.send(&format!("{tag} APPEND {} (\\Seen) {{{}}}", quote(path), raw.len()))?;
+        let date = date.map(|d| format!("\"{}\" ", internal_date(d))).unwrap_or_default();
+        self.send(&format!("{tag} APPEND {} ({flags}) {date}{{{}}}", quote(path), raw.len()))?;
         loop {
             let r = self.next(REPLY_TIMEOUT)?.ok_or_else(|| Error::Net("server stopped answering".into()))?;
             if r.starts_with(b"+") {
@@ -539,8 +549,15 @@ impl Conn {
     }
 
     pub fn all_uids(&mut self) -> Result<Vec<u32>> {
+        self.find("ALL")
+    }
+    /// Messages of the open folder with this Message-ID.
+    pub fn with_id(&mut self, message_id: &str) -> Result<Vec<u32>> {
+        self.find(&format!("HEADER MESSAGE-ID {}", quote(message_id)))
+    }
+    fn find(&mut self, what: &str) -> Result<Vec<u32>> {
         let mut out = Vec::new();
-        self.run("UID SEARCH ALL", |r| {
+        self.run(&format!("UID SEARCH {what}"), |r| {
             let t = String::from_utf8_lossy(r);
             let mut w = t.split_whitespace().skip(1);
             if w.next().is_some_and(|k| k.eq_ignore_ascii_case("SEARCH")) {
@@ -658,6 +675,7 @@ BODY[HEADER.FIELDS (FROM SUBJECT)] {12}\r\nSubject: )(\n FLAGS ())\r\n";
             assert_eq!(decode_folder(&encode_folder(name)), name);
         }
         assert_eq!(encode_folder("Résumé & co"), "R&AOk-sum&AOk- &- co");
+        assert_eq!(internal_date(1798153200), "24-Dec-2026 23:00:00 +0000");
         assert_eq!(quote("a\"b\\"), "\"a\\\"b\\\\\"");
     }
 

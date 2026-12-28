@@ -1,7 +1,7 @@
 //! What the window asks the store for, and the changes it makes: lists, search, conversations,
 //! queued actions with undo, snoozing, drafts and contacts.
 use crate::compose::Draft;
-use crate::db::{row_json, Db, Result, ROW};
+use crate::db::{row_json, Db, Result, ROW, ROW_LEN};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value as Json};
 use std::collections::HashSet;
@@ -33,26 +33,39 @@ pub struct Op {
     pub uids: Vec<u32>,
 }
 
+/// A draft on this PC and its copy on the mail server.
+pub struct Saved {
+    pub id: i64,
+    pub draft: Draft,
+    /// The draft as it is stored, for telling whether the server's copy is the same.
+    pub text: String,
+    pub updated: i64,
+    pub remote: String,
+    pub synced: String,
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 const NEXT_BATCH: &str = "SELECT COALESCE(MAX(seq), 0) + 1 FROM sqlite_sequence WHERE name = 'ops'";
 const COUNTED: &str =
-    "(SELECT COUNT(*) FROM messages x WHERE x.conv = m.conv AND EXISTS(SELECT 1 FROM placements y WHERE y.message_id = x.id)),
+    "(SELECT COUNT(*) FROM messages x WHERE x.conv = m.conv AND EXISTS(SELECT 1 FROM placements y WHERE y.message_id = x.id)
+   AND NOT EXISTS(SELECT 1 FROM placements y JOIN folders g ON g.id = y.folder_id WHERE y.message_id = x.id AND g.role = 'drafts')),
  EXISTS(SELECT 1 FROM messages x WHERE x.conv = m.conv AND x.seen = 0),
  EXISTS(SELECT 1 FROM messages x WHERE x.conv = m.conv AND x.flagged = 1)";
 
 fn conv_json(r: &rusqlite::Row) -> Result<Json> {
     let mut v = row_json(r)?;
-    v["count"] = json!(r.get::<_, i64>(14)?);
-    v["seen"] = json!(!r.get::<_, bool>(15)?);
-    v["flagged"] = json!(r.get::<_, bool>(16)?);
+    v["count"] = json!(r.get::<_, i64>(ROW_LEN)?);
+    v["seen"] = json!(!r.get::<_, bool>(ROW_LEN + 1)?);
+    v["flagged"] = json!(r.get::<_, bool>(ROW_LEN + 2)?);
     Ok(v)
 }
 
 impl Db {
     /// One page of conversations, newest first; each appears once, as its latest message there.
+    /// The first page starts with every pinned one, on top of its usual length.
     pub fn list(&self, q: &Query) -> Result<Vec<Json>> {
         if q.folder == OUTBOX {
             return self.outbox();
@@ -77,28 +90,35 @@ impl Db {
             "lists" => "AND m.bulk = 1",
             _ => "",
         };
-        let mut s = c.prepare_cached(&format!(
-            "SELECT {ROW}, {COUNTED}, p.date FROM placements p JOIN messages m ON m.id = p.message_id
-             WHERE p.folder_id = ?4 {snooze} {filter} AND (p.date, p.message_id) < (?1, ?2)
+        let page = |pinned: bool, before: (i64, i64), limit: i64| {
+            let pins = if pinned { "IN" } else { "NOT IN" };
+            let mut s = c.prepare_cached(&format!(
+                "SELECT {ROW}, {COUNTED}, p.date FROM placements p JOIN messages m ON m.id = p.message_id
+             WHERE p.folder_id = ?4 {snooze} {filter} AND m.conv {pins} (SELECT conv FROM pinned)
+             AND (p.date, p.message_id) < (?1, ?2)
              AND NOT EXISTS (SELECT 1 FROM messages n JOIN placements o ON o.message_id = n.id
                WHERE n.conv = m.conv AND o.folder_id = p.folder_id AND (o.date, o.message_id) > (p.date, p.message_id))
              ORDER BY p.date DESC, p.message_id DESC LIMIT ?3"
-        ))?;
-        let mut rows: Vec<Json> = Vec::new();
-        for f in &folders {
-            let v = s.query_map(params![date, id, q.limit, f], |r| {
-                let mut v = conv_json(r)?;
-                v["date"] = json!(r.get::<_, i64>(17)?);
-                Ok(v)
-            })?;
-            for r in v {
-                rows.push(r?);
+            ))?;
+            let mut rows: Vec<Json> = Vec::new();
+            for f in &folders {
+                let v = s.query_map(params![before.0, before.1, limit, f], |r| {
+                    let mut v = conv_json(r)?;
+                    v["date"] = json!(r.get::<_, i64>(ROW_LEN + 3)?);
+                    Ok(v)
+                })?;
+                for r in v {
+                    rows.push(r?);
+                }
             }
-        }
-        if folders.len() > 1 {
-            rows.sort_by_key(|r| std::cmp::Reverse((r["date"].as_i64(), r["id"].as_i64())));
-            rows.truncate(q.limit as usize);
-        }
+            if folders.len() > 1 {
+                rows.sort_by_key(|r| std::cmp::Reverse((r["date"].as_i64(), r["id"].as_i64())));
+                rows.truncate(limit as usize);
+            }
+            Ok::<_, rusqlite::Error>(rows)
+        };
+        let mut rows = if q.before.is_none() { page(true, (i64::MAX, i64::MAX), 500)? } else { vec![] };
+        rows.extend(page(false, (date, id), q.limit)?);
         if q.folder == SNOOZED {
             let mut s = c.prepare_cached("SELECT until FROM snoozed WHERE conv = ?1")?;
             for r in &mut rows {
@@ -143,7 +163,9 @@ impl Db {
             ""
         } else {
             "AND EXISTS (SELECT 1 FROM placements p JOIN folders f ON f.id = p.folder_id
-             WHERE p.message_id = m.id AND f.role NOT IN ('spam', 'trash', 'drafts'))"
+             WHERE p.message_id = m.id AND f.role NOT IN ('spam', 'trash'))
+             AND NOT EXISTS (SELECT 1 FROM placements p JOIN folders f ON f.id = p.folder_id
+             WHERE p.message_id = m.id AND f.role = 'drafts')"
         };
         let rows: Vec<Json> = {
             let c = self.r();
@@ -173,6 +195,18 @@ impl Db {
     /// Applies an action to the local copy at once and queues it for the server.
     /// Returns a batch number that `undo` understands.
     pub fn act(&self, action: &str, convs: &[i64], view: i64, dest: Option<i64>, due: i64) -> std::result::Result<i64, String> {
+        self.act_on(action, convs, view, dest, due, None)
+    }
+    /// The same for chosen messages of those conversations. Rules only touch the mail they matched.
+    pub fn act_on(
+        &self,
+        action: &str,
+        convs: &[i64],
+        view: i64,
+        dest: Option<i64>,
+        due: i64,
+        only: Option<&HashSet<i64>>,
+    ) -> std::result::Result<i64, String> {
         let e = |e: rusqlite::Error| e.to_string();
         let mut c = self.w();
         let t = c.transaction().map_err(e)?;
@@ -204,6 +238,7 @@ impl Db {
                 .map_err(e)?
                 .collect::<Result<_>>()
                 .map_err(e)?;
+            let items: Vec<Item> = items.into_iter().filter(|i| only.is_none_or(|o| o.contains(&i.5))).collect();
             let here = items.iter().any(|i| i.1 == view);
             let in_inbox = items.iter().any(|i| i.2 == "inbox");
             let mut done = HashSet::new();
@@ -211,9 +246,9 @@ impl Db {
                 let wanted = match flag {
                     Some(("seen", v, _)) => {
                         // Marking unread touches only the newest message, as in Gmail.
-                        seen != (v == 1) && (v == 1 || done.is_empty())
+                        seen != (v == 1) && (v == 1 || done.is_empty() || only.is_some())
                     }
-                    Some((_, v, _)) => flagged != (v == 1) && (v == 0 || done.is_empty()),
+                    Some((_, v, _)) => flagged != (v == 1) && (v == 0 || done.is_empty() || only.is_some()),
                     None if action == "archive" => role == "inbox",
                     None if view > 0 && here => folder == view,
                     None if action == "inbox" => role != "inbox" && role != "sent" && role != "drafts",
@@ -482,6 +517,8 @@ impl Db {
             let answered: bool = c.query_row(
                 // Outlook may give a sent message a new id, so an answer with the same subject counts too.
                 "SELECT EXISTS(SELECT 1 FROM messages WHERE date > ?2 AND from_addr <> ?3 COLLATE NOCASE
+                   AND NOT EXISTS(SELECT 1 FROM placements p JOIN folders f ON f.id = p.folder_id
+                     WHERE p.message_id = messages.id AND f.role IN ('sent', 'drafts'))
                    AND (conv = ?1 OR (?1 IS NULL AND account_id = ?4 AND ?5 <> '' AND subject IN ('Re: ' || ?5, 'RE: ' || ?5, ?5))))",
                 params![conv, sent, me, account, subject.trim()], |r| r.get(0))?;
             if !answered {
@@ -491,6 +528,73 @@ impl Db {
         Ok(out)
     }
 
+    pub fn pin(&self, convs: &[i64], on: bool) -> Result<()> {
+        self.mark("pinned", convs, on)
+    }
+    pub fn mute(&self, convs: &[i64], on: bool) -> Result<()> {
+        self.mark("muted", convs, on)
+    }
+    fn mark(&self, table: &str, convs: &[i64], on: bool) -> Result<()> {
+        let c = self.w();
+        for conv in convs {
+            let how = if on {
+                format!("INSERT OR IGNORE INTO {table}(conv) VALUES(?1)")
+            } else {
+                format!("DELETE FROM {table} WHERE conv = ?1")
+            };
+            c.execute(&how, [conv])?;
+        }
+        Ok(())
+    }
+    /// How well an address is known: (messages sent to it, messages from it).
+    pub fn known(&self, addr: &str) -> Result<(i64, i64)> {
+        let r = self
+            .r()
+            .query_row("SELECT sent, got FROM contacts WHERE addr = lower(?1)", [addr], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(r.unwrap_or((0, 0)))
+    }
+    /// The address of someone with this name you have written to.
+    pub fn written_to(&self, name: &str) -> Result<Option<String>> {
+        self.r()
+            .query_row(
+                "SELECT addr FROM contacts WHERE name = ?1 COLLATE NOCASE AND sent > 0 ORDER BY sent DESC LIMIT 1",
+                [name],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+    /// Adds people from an address book. Returns how many are new.
+    pub fn add_contacts(&self, list: &[(String, String)]) -> Result<usize> {
+        let mut c = self.w();
+        let t = c.transaction()?;
+        let mut n = 0;
+        for (name, addr) in list.iter().filter(|(_, a)| a.contains('@') && !a.contains(char::is_whitespace)) {
+            n += t.execute("INSERT OR IGNORE INTO contacts(addr, name) VALUES(lower(?1), ?2)", params![addr, name])?;
+            t.execute("UPDATE contacts SET name = ?2 WHERE addr = lower(?1) AND ?2 <> ''", params![addr, name])?;
+        }
+        t.commit()?;
+        Ok(n)
+    }
+    /// Unread messages in every inbox.
+    pub fn unread(&self) -> Result<i64> {
+        self.r().query_row(
+            "SELECT COUNT(*) FROM messages m JOIN placements p ON p.message_id = m.id JOIN folders f ON f.id = p.folder_id
+             WHERE m.seen = 0 AND f.role = 'inbox'",
+            [],
+            |r| r.get(0),
+        )
+    }
+    /// Everything in every inbox: message ids by account.
+    pub fn in_inbox(&self) -> Result<Vec<(i64, i64)>> {
+        let c = self.r();
+        let mut s = c.prepare_cached(
+            "SELECT f.account_id, p.message_id FROM placements p JOIN folders f ON f.id = p.folder_id WHERE f.role = 'inbox'",
+        )?;
+        let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        v.collect()
+    }
+
     // ---- drafts and outgoing mail
 
     pub fn save_draft(&self, id: Option<i64>, d: &Draft) -> std::result::Result<i64, String> {
@@ -498,6 +602,15 @@ impl Db {
         let text = serde_json::to_string(d).map_err(|e| e.to_string())?;
         let c = self.w();
         if let Some(id) = id {
+            // The copy on the old account's server has to go when a draft changes accounts.
+            c.execute(
+                "INSERT OR IGNORE INTO stale_drafts(account_id, message_id)
+                 SELECT account_id, remote FROM outbox WHERE id = ?1 AND remote <> '' AND account_id <> ?2",
+                params![id, d.account],
+            )
+            .map_err(e)?;
+            c.execute("UPDATE outbox SET remote = '', synced = '' WHERE id = ?1 AND account_id <> ?2", params![id, d.account])
+                .map_err(e)?;
             let n = c.execute(
                 "UPDATE outbox SET account_id = ?2, draft = ?3, updated = ?4, state = 'draft', error = '' WHERE id = ?1 AND state IN ('draft', 'failed', 'unsure')",
                 params![id, d.account, text, now()]).map_err(e)?;
@@ -550,15 +663,113 @@ impl Db {
         let mut gone = Vec::new();
         for id in due {
             // Checked again, because an undo may have come in between.
-            if self.w().execute("DELETE FROM outbox WHERE id = ?1 AND state LIKE 'gone-%' AND updated <= ?2", [id, now()])? > 0 {
+            let mut c = self.w();
+            let t = c.transaction()?;
+            t.execute(
+                "INSERT OR IGNORE INTO stale_drafts(account_id, message_id)
+                 SELECT account_id, remote FROM outbox WHERE id = ?1 AND remote <> '' AND state LIKE 'gone-%' AND updated <= ?2",
+                [id, now()],
+            )?;
+            if t.execute("DELETE FROM outbox WHERE id = ?1 AND state LIKE 'gone-%' AND updated <= ?2", [id, now()])? > 0 {
                 gone.push(id);
             }
+            t.commit()?;
         }
         Ok(gone)
     }
     pub fn sent(&self, id: i64) -> Result<()> {
-        self.w().execute("DELETE FROM outbox WHERE id = ?1", [id])?;
+        self.drop_draft(id, true)
+    }
+    /// Forgets a draft, and with `everywhere` its copy on the server too.
+    pub fn drop_draft(&self, id: i64, everywhere: bool) -> Result<()> {
+        let mut c = self.w();
+        let t = c.transaction()?;
+        if everywhere {
+            t.execute(
+                "INSERT OR IGNORE INTO stale_drafts(account_id, message_id)
+                 SELECT account_id, remote FROM outbox WHERE id = ?1 AND remote <> ''",
+                [id],
+            )?;
+        }
+        t.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
+        t.commit()
+    }
+    /// Drafts of an account: (id, draft, last change, Message-ID of the server's copy, what that copy holds).
+    pub fn drafts_of(&self, account: i64) -> Result<Vec<Saved>> {
+        let c = self.r();
+        let mut s =
+            c.prepare_cached("SELECT id, draft, updated, remote, synced FROM outbox WHERE account_id = ?1 AND state = 'draft'")?;
+        let v = s.query_map([account], |r| {
+            Ok(Saved {
+                id: r.get(0)?,
+                draft: serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or_default(),
+                text: r.get(1)?,
+                updated: r.get(2)?,
+                remote: r.get(3)?,
+                synced: r.get(4)?,
+            })
+        })?;
+        v.collect()
+    }
+    /// The server now holds this draft as `remote`. The copy it replaces, or the new one when the draft
+    /// went away in the meantime, is left for cleaning up.
+    pub fn draft_uploaded(&self, id: i64, account: i64, remote: &str, synced: &str) -> Result<()> {
+        let mut c = self.w();
+        let t = c.transaction()?;
+        t.execute(
+            "INSERT OR IGNORE INTO stale_drafts(account_id, message_id)
+             SELECT account_id, remote FROM outbox WHERE id = ?1 AND remote <> '' AND remote <> ?2",
+            params![id, remote],
+        )?;
+        let n = t.execute(
+            "UPDATE outbox SET remote = ?2, synced = ?3 WHERE id = ?1 AND account_id = ?4",
+            params![id, remote, synced, account],
+        )?;
+        if n > 0 {
+            t.execute("DELETE FROM stale_drafts WHERE account_id = ?1 AND message_id = ?2", params![account, remote])?;
+        }
+        t.commit()
+    }
+    /// Whether a message sits in a Drafts folder.
+    pub fn is_draft(&self, id: i64) -> Result<bool> {
+        self.r().query_row(
+            "SELECT EXISTS(SELECT 1 FROM placements p JOIN folders f ON f.id = p.folder_id WHERE p.message_id = ?1 AND f.role = 'drafts')",
+            [id],
+            |r| r.get(0),
+        )
+    }
+    pub fn stale_drafts(&self, account: i64) -> Result<Vec<String>> {
+        let c = self.r();
+        let mut s = c.prepare_cached("SELECT message_id FROM stale_drafts WHERE account_id = ?1")?;
+        let v = s.query_map([account], |r| r.get(0))?;
+        v.collect()
+    }
+    pub fn stale_draft(&self, account: i64, message_id: &str, gone: bool) -> Result<()> {
+        let how = if gone {
+            "DELETE FROM stale_drafts WHERE account_id = ?1 AND message_id = ?2"
+        } else {
+            "INSERT OR IGNORE INTO stale_drafts(account_id, message_id) VALUES(?1, ?2)"
+        };
+        self.w().execute(how, params![account, message_id])?;
         Ok(())
+    }
+    pub fn draft_with(&self, account: i64, remote: &str) -> Result<Option<i64>> {
+        self.r()
+            .query_row(
+                "SELECT id FROM outbox WHERE account_id = ?1 AND remote = ?2 AND remote <> '' AND state NOT LIKE 'gone-%'",
+                params![account, remote],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+    /// Whether this Message-ID is in the account's Drafts folder as far as this PC knows.
+    pub fn in_drafts(&self, account: i64, message_id: &str) -> Result<bool> {
+        self.r().query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages m JOIN placements p ON p.message_id = m.id JOIN folders f ON f.id = p.folder_id
+             WHERE m.account_id = ?1 AND m.message_id = ?2 AND f.role = 'drafts')",
+            params![account, message_id],
+            |r| r.get(0),
+        )
     }
     pub fn due_mail(&self, account: i64) -> Result<Vec<(i64, Draft)>> {
         let c = self.r();
@@ -660,6 +871,10 @@ fn parse_search(input: &str) -> (String, Vec<String>) {
             }
             ("is", "starred") => {
                 wheres.push("m.flagged = 1".into());
+                continue;
+            }
+            ("is", "pinned" | "muted") => {
+                wheres.push(format!("m.conv IN (SELECT conv FROM {})", value.to_lowercase()));
                 continue;
             }
             ("has", v) if v.starts_with("attach") || v == "file" => {
@@ -835,6 +1050,67 @@ mod tests {
         d.snooze(&[c], now() - 1).unwrap();
         assert_eq!(d.wake().unwrap().len(), 1);
         assert_eq!(conv(&inbox(&d)[0]), c, "it comes back on top");
+    }
+
+    #[test]
+    fn pins_stay_on_top_and_muted_ones_are_marked() {
+        let (d, a, i, _) = db();
+        d.insert(a, i, &(1..=5).map(|n| msg(n, None, &format!("m{n}"), false)).collect::<Vec<_>>()).unwrap();
+        let old = conv(&inbox(&d)[4]);
+        d.pin(&[old], true).unwrap();
+        d.mute(&[old], true).unwrap();
+        let q = |before| Query { limit: 2, before, ..Default::default() };
+        let p1 = d.list(&q(None)).unwrap();
+        let names = |v: &[Json]| v.iter().map(|r| r["subject"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(names(&p1), ["m1", "m5", "m4"]);
+        assert!(p1[0]["pinned"] == true && p1[0]["muted"] == true && p1[1]["pinned"] == false);
+        let p2 = d.list(&q(Some((p1[2]["date"].as_i64().unwrap(), p1[2]["id"].as_i64().unwrap())))).unwrap();
+        assert_eq!(names(&p2), ["m3", "m2"], "a pinned one isn't repeated further down");
+        assert_eq!(names(&d.search("is:pinned", 9).unwrap()), ["m1"]);
+        d.w().execute("DELETE FROM messages WHERE conv = ?1", [old]).unwrap();
+        let left: i64 =
+            d.r().query_row("SELECT (SELECT COUNT(*) FROM pinned) + (SELECT COUNT(*) FROM muted)", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0, "a later conversation with the same number must not inherit them");
+    }
+
+    #[test]
+    fn rules_only_touch_the_messages_they_matched() {
+        let (d, a, i, _) = db();
+        let make = |uid, mid: &str| {
+            let mut m = msg(uid, None, "Plan", false);
+            m.head.message_id = mid.into();
+            m.head.refs = vec!["root".into()];
+            m
+        };
+        let ids = d.insert(a, i, &[make(1, "a"), make(2, "b")]).unwrap();
+        let c = conv(&inbox(&d)[0]);
+        d.act_on("archive", &[c], INBOX, None, 0, Some(&HashSet::from([ids[1]]))).unwrap();
+        assert_eq!(d.due_ops(a).unwrap()[0].uids, vec![2]);
+        assert_eq!(inbox(&d)[0]["id"], ids[0]);
+    }
+
+    #[test]
+    fn copies_of_drafts_are_cleaned_up() {
+        let (d, a, ..) = db();
+        let draft = Draft { account: a, subject: "x".into(), ..Default::default() };
+        let id = d.save_draft(None, &draft).unwrap();
+        d.stale_draft(a, "one", false).unwrap();
+        d.draft_uploaded(id, a, "one", "h1").unwrap();
+        assert!(d.stale_drafts(a).unwrap().is_empty(), "the copy in use is not stale");
+        assert_eq!(d.draft_with(a, "one").unwrap(), Some(id));
+        d.draft_uploaded(id, a, "two", "h2").unwrap();
+        assert_eq!(d.stale_drafts(a).unwrap(), ["one"]);
+        d.stale_draft(a, "one", true).unwrap();
+        d.sent(id).unwrap();
+        assert_eq!(d.stale_drafts(a).unwrap(), ["two"], "sending removes the draft everywhere");
+        d.stale_draft(a, "three", false).unwrap();
+        d.draft_uploaded(id, a, "three", "h3").unwrap();
+        assert!(d.stale_drafts(a).unwrap().contains(&"three".to_string()), "sent while it was being saved");
+        let id = d.save_draft(None, &draft).unwrap();
+        d.draft_uploaded(id, a, "four", "h").unwrap();
+        d.delete_draft(id, now()).unwrap();
+        d.purge_drafts().unwrap();
+        assert!(d.stale_drafts(a).unwrap().contains(&"four".to_string()));
     }
 
     #[test]

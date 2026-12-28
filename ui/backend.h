@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QLocalSocket>
 #include <QTimer>
+#include <QTranslator>
 #include <QWebEngineUrlRequestInterceptor>
 #include <QWebEngineUrlSchemeHandler>
 #include <functional>
@@ -66,6 +67,7 @@ class Backend : public QObject {
     Q_PROPERTY(QJsonObject counts READ counts NOTIFY foldersChanged)
     Q_PROPERTY(QJsonObject settings READ settings NOTIFY settingsChanged)
     Q_PROPERTY(bool loaded READ loaded NOTIFY loadedChanged)
+    Q_PROPERTY(QJsonObject update READ update NOTIFY stateChanged) // a newer version, or empty
 public:
     explicit Backend(QObject *parent = nullptr);
     ~Backend() override;
@@ -80,6 +82,7 @@ public:
     QJsonObject counts() const { return m_counts; }
     QJsonObject settings() const { return m_settings; }
     bool loaded() const { return m_loaded; }
+    QJsonObject update() const { return m_update; }
 
     Q_INVOKABLE void showFolder(double id); // -1 is every inbox combined
     Q_INVOKABLE void setFilter(const QString &name);
@@ -88,6 +91,8 @@ public:
     // Takes rows off the screen at once; the engine confirms a moment later.
     Q_INVOKABLE void hide(const QJsonArray &convs);
     Q_INVOKABLE void reloadNow() { refresh(); }
+    // From the top, for when a row's place may be below what a refresh fetches.
+    Q_INVOKABLE void startOver() { reload(true); }
     Q_INVOKABLE void saveSettings(const QJsonObject &values);
     Q_INVOKABLE void loadSettings();
     Q_INVOKABLE QString localPath(const QUrl &url) const { return url.toLocalFile(); }
@@ -110,10 +115,24 @@ public:
     Q_INVOKABLE QString version() const { return QCoreApplication::applicationVersion(); }
     Q_INVOKABLE void openLink(const QUrl &url);
     Q_INVOKABLE void showInFolder(const QString &path);
+    Q_INVOKABLE bool openFile(const QString &path);
+    // Whether two spellings of an address open the same page.
+    Q_INVOKABLE bool sameLink(const QString &a, const QString &b) const;
+    // When an event is, in this PC's time zone. Takes what the "invite" request returns.
+    Q_INVOKABLE QString eventTime(const QJsonObject &event) const;
+    // The message as a page for printing, with who, when and to whom above it.
+    Q_INVOKABLE QString printPage(const QJsonObject &mail) const;
+    Q_INVOKABLE QString printFile() const;
+    // Shows the desktop's print window for a PDF, or opens the PDF where there is none.
+    Q_INVOKABLE void printPdf(const QString &path, const QString &title);
+    // Languages the window can be shown in: [{id, name}].
+    Q_INVOKABLE QJsonArray languages() const;
+    Q_INVOKABLE void setLanguage(const QString &id);
     // Starts a message from a mailto: link. Links can't attach files.
     static QJsonObject readMailto(const QString &link);
 signals:
     void composeRequested(const QJsonObject &draft);
+    void printed(const QString &error);
     void stateChanged();
     void foldersChanged();
     void connectedChanged();
@@ -124,6 +143,8 @@ signals:
     void sent(double draft);
     void sendFailed(const QString &subject, const QString &error);
     void noReply(const QString &subject);
+private slots:
+    void onPrintAnswer(uint code, const QVariantMap &results);
 private:
     using Reply = std::function<void(const QJsonValue &, const QString &)>;
     void request(QJsonObject q, Reply reply);
@@ -133,6 +154,10 @@ private:
     void refreshFolders();
     void showBadge();
     void reload(bool reset);
+    void sendWords();
+    void setState(const QJsonObject &o);
+    void askPortal(const QString &method, const QVariantList &args, const QString &token);
+    void translate(const QString &id);
 
     QLocalSocket m_socket;
     QByteArray m_buffer;
@@ -144,7 +169,11 @@ private:
     qint64 m_folder = -1;
     int m_view = 0;
     QString m_query, m_filterName;
-    QJsonObject m_counts, m_settings;
+    QJsonObject m_counts, m_settings, m_update;
+    QTranslator m_translator;
+    QString m_language;
+    QString m_printing, m_printTitle; // the PDF now with the print window
+    bool m_printAsked = false;
     int m_badge = -1;
     bool m_ready = false, m_loaded = false, m_loadingMore = false, m_end = false, m_started = false, m_updated = false;
 };

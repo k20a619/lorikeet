@@ -1,10 +1,12 @@
 // Loads the real window off screen, presses keys and saves screenshots.
 #include "backend.h"
+#include "desktop.h"
 #include "editor.h"
 #include <QDir>
 #include <QElapsedTimer>
 #include <QJSValue>
 #include <QJsonDocument>
+#include <QDesktopServices>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <functional>
@@ -34,6 +36,8 @@ static void shot(const char *name) {
     win->grabWindow().save(qEnvironmentVariable("LORIKEET_SHOTS") + "/" + name + ".png");
 }
 
+#include "ui_test_new.h"
+
 int main(int argc, char **argv) {
     QWebEngineUrlScheme scheme("lorikeet");
     scheme.setSyntax(QWebEngineUrlScheme::Syntax::Path);
@@ -52,11 +56,12 @@ int main(int argc, char **argv) {
     engine.load(QUrl("qrc:/Main.qml"));
     need(!engine.rootObjects().isEmpty(), "the window loads");
     win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
-    need(QTest::qWaitFor([&] { return mail.messages()->rowCount() == 100; }, 5000), "the first page appears");
+    need(QTest::qWaitFor([&] { return mail.messages()->rowCount() == (qEnvironmentVariable("LORIKEET_PART") == "new" ? 12 : 100); }, 5000), "the first page appears");
     const auto start = t.elapsed();
     win->requestActivate();
     QTest::qWait(1500); // let the web view warm up
 
+    if (qEnvironmentVariable("LORIKEET_PART") == "new") return newFeatures(mail);
     auto *reader = win->findChild<QObject *>("reader");
     const auto subject = [](QObject *r) { return r->property("mail").value<QJSValue>().property("subject").toString(); };
     QTest::keyClick(win, Qt::Key_J);
@@ -812,12 +817,12 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 12 && !reached; ++i) { QTest::keyClick(win, Qt::Key_Tab); reached = list->hasActiveFocus(); }
     QTest::keyClick(win, Qt::Key_Down);
     need(reached && pages->property("currentIndex").toInt() == 1, "Tab reaches the settings pages and the arrows move through them");
-    page(2);
+    page(3);
     auto *signature = part(settings, "signature");
     signature->forceActiveFocus();
     QTest::keyClick(win, Qt::Key_Tab);
     need(!signature->hasActiveFocus() && signature->property("text").toString().isEmpty(), "Tab leaves the signature");
-    page(3);
+    page(4);
     // Rows made by a repeater have no parent object, so they're found on screen.
     std::function<QQuickItem *(QQuickItem *, const char *, int &)> look = [&](QQuickItem *in, const char *name, int &nth) -> QQuickItem * {
         for (auto *c : in->childItems()) {
@@ -845,7 +850,7 @@ int main(int argc, char **argv) {
     need(QTest::qWaitFor([&] { return saved().size() == 2 && saved()[1].toObject()["name"] == "ty"; }, 3000), "and brought back");
     press(shown("removeTemplate", 1));
     need(QTest::qWaitFor([&] { return saved().size() == 1; }, 3000), "and removed again");
-    page(2);
+    page(3);
     QMetaObject::invokeMethod(win, "addAccount");
     QTest::qWait(400);
     QTest::keyClick(win, Qt::Key_Escape);
@@ -894,7 +899,7 @@ int main(int argc, char **argv) {
     need(QTest::qWaitFor([&] { return mail.settings()["keepFiles"].toObject()[me].toBool() && part(settings, "keepFiles")->property("checked").toBool(); }, 3000), "attachments can be kept");
     QTest::qWait(600);
     shot("settings-keep");
-    pages->setProperty("currentIndex", 4);
+    pages->setProperty("currentIndex", 5);
     QTest::qWait(300);
     shot("settings-folders");
     QMetaObject::invokeMethod(settings, "close");

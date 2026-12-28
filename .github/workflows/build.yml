@@ -25,8 +25,8 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --profile quick --features testing
-      # Every scenario except "window", which needs KDE Frameworks 6.
-      - run: python3 tests/integration.py everyday sign-in big actions keeping missed folders sending outlook
+      # Every scenario except the two window ones, which need KDE Frameworks 6.
+      - run: python3 tests/integration.py everyday sign-in big actions keeping missed folders sending outlook sorting drafts attachments
         working-directory: .
         env:
           XDG_RUNTIME_DIR: /tmp

@@ -55,6 +55,11 @@ QQC2.ApplicationWindow {
         host.snooze(until, targets(), true)
         close()
     }
+    function pin(on) { host.pin(targets(), on) }
+    function mute(on) {
+        host.mute(targets(), on, view ?? -4)
+        if (on) close()
+    }
     function reply(mode) { host.reply(mode, reader.mail?.id) }
     function askUnsubscribe() { host.askUnsubscribe(reader, questions) }
 
@@ -70,6 +75,11 @@ QQC2.ApplicationWindow {
         {name: qsTr("Mark as spam"), keys: ["!"], run: () => act("spam")},
         {name: qsTr("Move to Inbox"), keys: ["Shift+I"], run: () => view === -2 ? snooze(0) : act("inbox")},
         {name: qsTr("Move to folder"), keys: ["V"], run: () => commandBox.showFolders()},
+        {name: qsTr("Pin or unpin"), keys: ["Shift+P"], run: () => pin(!reader.pinned)},
+        {name: qsTr("Mute or unmute"), keys: ["Shift+M"], run: () => mute(!reader.muted)},
+        {name: qsTr("Block sender"), keys: [], run: () => host.askBlock(reader.mail, questions)},
+        {name: qsTr("Find in message"), keys: ["Ctrl+F"], run: () => reader.find()},
+        {name: qsTr("Print"), keys: ["Ctrl+P"], run: () => reader.printMail()},
         {name: qsTr("Next message in conversation"), keys: ["N"], run: () => reader.stepPart(1)},
         {name: qsTr("Previous message in conversation"), keys: ["P"], run: () => reader.stepPart(-1)},
         {name: qsTr("Summarise with local AI"), keys: ["M"], run: () => reader.summarise()},
@@ -114,12 +124,19 @@ QQC2.ApplicationWindow {
             else if (name === "compose") root.host.compose(arg)
             else if (name === "folder") commandBox.showFolders()
             else if (name === "unsubscribe") root.askUnsubscribe()
+            else if (name === "pin" || name === "unpin") root.pin(name === "pin")
+            else if (name === "mute" || name === "unmute") root.mute(name === "mute")
+            else if (name === "block") root.host.askBlock(reader.mail, questions)
+            else if (name === "edit") { root.host.editDraft(arg); root.close() }
+            else if (name === "answered") root.host.answered(arg)
             else root.act(name)
         }
         onSay: text => root.say(text)
         snoozeTimes: () => root.laterTimes()
         starred: parts.some(m => m.flagged)
         seen: parts.every(m => m.seen)
+        pinned: parts.some(m => m.pinned)
+        muted: parts.some(m => m.muted)
         inTrash: ["trash", "spam"].includes(root.role)
         account: root.host.ownerOf(mail)
     }
