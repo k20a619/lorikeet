@@ -56,7 +56,7 @@ int main(int argc, char **argv) {
     engine.load(QUrl("qrc:/Main.qml"));
     need(!engine.rootObjects().isEmpty(), "the window loads");
     win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
-    need(QTest::qWaitFor([&] { return mail.messages()->rowCount() == (qEnvironmentVariable("LORIKEET_PART") == "new" ? 12 : 100); }, 5000), "the first page appears");
+    need(QTest::qWaitFor([&] { return mail.messages()->rowCount() == (qEnvironmentVariable("LORIKEET_PART") == "new" ? 13 : 100); }, 5000), "the first page appears");
     const auto start = t.elapsed();
     win->requestActivate();
     QTest::qWait(1500); // let the web view warm up
@@ -538,6 +538,9 @@ int main(int argc, char **argv) {
     // Every address above the message can be copied, by selecting it or with a right click.
     pageOf(late)->setProperty("account", "me@test.local");
     QTest::qWait(200);
+    need(!late->findChild<QQuickItem *>("receivedLine")->isVisible(), "who received it isn't said twice");
+    pageOf(late)->setProperty("account", "other@test.local");
+    QTest::qWait(200);
     auto line = [&](const char *name) { return late->findChild<QQuickItem *>(name); };
     auto spot = [&](QQuickItem *text, const QString &what) {
         QRectF r;
@@ -547,7 +550,7 @@ int main(int argc, char **argv) {
         return text->mapToScene(r.center()).toPoint();
     };
     auto *clip = QGuiApplication::clipboard();
-    const std::pair<const char *, const char *> addresses[] = {{"fromLine", "sender@example.com"}, {"toLine", "person1@example.org"}, {"receivedLine", "me@test.local"}};
+    const std::pair<const char *, const char *> addresses[] = {{"fromLine", "sender@example.com"}, {"toLine", "person1@example.org"}, {"receivedLine", "other@test.local"}};
     for (const auto &[name, address] : addresses) {
         auto *text = line(name);
         clip->setText("nothing");

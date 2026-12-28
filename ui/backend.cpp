@@ -138,7 +138,7 @@ void MailScheme::requestStarted(QWebEngineUrlRequestJob *job) {
         "; form-action 'none'; base-uri 'none'\"><meta name=referrer content=no-referrer>"
         "<style>html{background:#fff;color:#1b1d1f;font:15px/1.5 sans-serif}body{margin:20px 24px;"
         // Not "anywhere" or 100%: those let a table squeeze its columns to one letter and its icons to slivers.
-        "overflow-wrap:break-word}img{max-width:calc(100vw - 48px)}table{max-width:100%}iframe,object,embed{display:none}</style>";
+        "overflow-wrap:break-word}img{max-width:calc(100vw - 48px)}table{max-width:100%}iframe,object,embed{display:none}" + style + "</style>";
     auto *buf = new QBuffer(job);
     buf->setData(head + html);
     buf->open(QIODevice::ReadOnly);
@@ -401,9 +401,10 @@ void Backend::attachProfile(QObject *o) {
         p->setUrlRequestInterceptor(new MailFilter(scheme, p));
     }
 }
-void Backend::fillPage(QObject *profile, const QString &html, bool images) {
+void Backend::fillPage(QObject *profile, const QString &html, bool images, const QString &style) {
     if (auto *scheme = profile->findChild<MailScheme *>()) {
         scheme->html = html.toUtf8();
+        scheme->style = style.toUtf8();
         scheme->remoteImages = images;
     }
 }

@@ -1037,7 +1037,8 @@ def window_new(server):
     names = [("Lena Ortiz", f"Note {i}") for i in range(5)] + [("Priya Nair", "Chatter")]
     for i, (who, what) in enumerate(names):
         append(box, mail(what, "Nothing special.", now - 9000 - i * 60).replace(b"Test Sender <sender@", f"{who} <{who.split()[0].lower()}@".encode()), when=now - 9000 - i * 60, flags=r"(\Seen)")
-    append(box, mail("Plain words", "A needle here.\r\n" + "Another line of text.\r\n" * 80 + "The second Needle.", now - 8000), when=now - 8000, flags=r"(\Seen)")
+    append(box, mail("Plain words", "A needle here, and see (https://example.org/a_b).\r\n" + "Another line of text.\r\n" * 80 + "The second Needle.", now - 8000), when=now - 8000, flags=r"(\Seen)")
+    append(box, mail("Long page", html="<p>First line</p>" + "<p>More to read</p>" * 60 + "<p>Last line</p>", when=now - 8500), when=now - 8500, flags=r"(\Seen)")
     from email.message import EmailMessage
     m = EmailMessage()
     m["Subject"], m["From"], m["To"], m["Message-ID"], m["Date"] = "Files for you", "Sam Okafor <sam@example.com>", user, "<files@x>", email.utils.formatdate(now - 100)
@@ -1073,9 +1074,9 @@ def window_new(server):
     e = Engine("windownew", {"LORIKEET_DOWNLOADS": str(saves)})
     e.ok("save_settings", values={"undoSeconds": 3, "syncDrafts": False})
     assert "ok" in e.add(server, user, smtp=out.port)
-    e.until("text is stored", lambda: len(r := e.ok("list")) == 11 and all(x["snippet"] for x in r))
+    e.until("text is stored", lambda: len(r := e.ok("list")) == 12 and all(x["snippet"] for x in r))
     append(box, mail("Newest", "Last one in.", now), when=now)
-    e.until("all of it", lambda: len(e.ok("list")) == 12)
+    e.until("all of it", lambda: len(e.ok("list")) == 13)
     shots = Path(os.environ.get("LORIKEET_SHOTS", e.dir))
     fake = WORK / "fake-bin"
     fake.mkdir()

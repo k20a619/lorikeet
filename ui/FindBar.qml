@@ -9,6 +9,7 @@ RowLayout {
     objectName: "findBar"
     property var sheet: null // the page, for formatted mail
     property var plain: null // the text box, for plain mail
+    property Item next: null // gets the keyboard back; a hidden box would go on swallowing keys
     property int count: 0
     property int at: 0
     readonly property bool typing: visible && box.activeFocus
@@ -18,6 +19,7 @@ RowLayout {
     function start() { visible = true; box.forceActiveFocus(); box.selectAll(); look(0) }
     function stop() {
         if (!visible) return
+        if (box.activeFocus) next?.forceActiveFocus()
         visible = false
         count = 0
         if (sheet) sheet.findText("")
@@ -31,7 +33,7 @@ RowLayout {
             sheet.findText(want, by < 0 ? 1 : 0) // 1 is backwards
             return
         }
-        const text = (plain?.text ?? "").toLowerCase(), low = want.toLowerCase(), all = []
+        const text = (plain?.getText(0, plain.length) ?? "").toLowerCase(), low = want.toLowerCase(), all = []
         if (low !== "") for (let i = text.indexOf(low); i >= 0; i = text.indexOf(low, i + low.length)) all.push(i)
         count = all.length
         if (count === 0) { plain?.deselect(); return }

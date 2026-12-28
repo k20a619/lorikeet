@@ -81,6 +81,8 @@ static int newFeatures(Backend &mail) {
         }
         return false;
     };
+    need(!chip("bill #1.pdf"), "a long list of files is folded");
+    click(named("moreFiles"), "and opens");
     click(chip("bill #1.pdf"), "a PDF is a click away");
     wait([&] { return looker->property("opened").toBool(); }, "and is previewed too");
     wait([&] { return has(QColor(0, 153, 51)); }, "its first page is really shown");
@@ -141,6 +143,61 @@ static int newFeatures(Backend &mail) {
         need(marked > 100, "and the match can be seen");
     }
     QTest::keyClick(win, Qt::Key_Escape);
+
+    // ---- moving through a message
+    {
+        auto *about = win->findChild<QQuickItem *>("about");
+        open("Files for you"); // finding has moved the message that is open
+        for (const char *m : {"Plain words", "Long page"}) {
+            open(m);
+            QTest::qWait(500);
+            need(about->y() == 0, "a message starts at its top");
+            QTest::keyClick(win, Qt::Key_Space);
+            wait([&] { return about->y() < -300; }, qPrintable(QString("Space scrolls ") + m + ", and what is above it goes along"));
+            QTest::qWait(500);
+            QTest::keyClick(win, Qt::Key_Home);
+            wait([&] { return about->y() == 0; }, "Home goes back up");
+            QTest::keyClick(win, Qt::Key_End);
+            wait([&] { return about->y() < -300; }, "End goes to the end");
+        }
+        shot("new-scrolled");
+        open("Files for you");
+        wait([&] { return about->y() == 0; }, "the next message starts at its top again");
+        win->resize(820, 480);
+        QTest::qWait(400);
+        need(about->parentItem()->height() > 400, "a small window leaves the message its room");
+        shot("new-small");
+        win->resize(1240, 780);
+        QTest::qWait(400);
+    }
+
+    // ---- plain mail: links and copying
+    {
+        open("Plain words");
+        auto *words = bar->property("plain").value<QQuickItem *>();
+        const auto spot = [&](const QString &what) {
+            QString all;
+            QRectF r;
+            QMetaObject::invokeMethod(words, "getText", Q_RETURN_ARG(QString, all), Q_ARG(int, 0), Q_ARG(int, words->property("length").toInt()));
+            need(all.contains(what), "the words are there");
+            QMetaObject::invokeMethod(words, "positionToRectangle", Q_RETURN_ARG(QRectF, r), Q_ARG(int, int(all.indexOf(what)) + 1));
+            return words->mapToScene(r.center()).toPoint();
+        };
+        desktop.opened.clear();
+        QTest::mouseClick(win, Qt::LeftButton, {}, spot("example.org"));
+        wait([&] { return desktop.opened == QStringList{"https://example.org/a_b"}; }, "an address in plain mail opens, without the bracket after it");
+        auto *clip = QGuiApplication::clipboard();
+        clip->setText("nothing");
+        const auto from = spot("needle");
+        QTest::mousePress(win, Qt::LeftButton, {}, from);
+        for (int i = 1; i <= 5; ++i) QTest::mouseMove(win, from + QPoint(i * 12, 0), 10);
+        QTest::mouseRelease(win, Qt::LeftButton, {}, from + QPoint(60, 0));
+        QTest::keyClick(win, Qt::Key_C, Qt::ControlModifier);
+        need(clip->text() != "nothing" && QString("A needle here, and see").contains(clip->text()), qPrintable("Ctrl+C copies plain mail: " + clip->text()));
+        const auto before = subject();
+        QTest::keyClick(win, Qt::Key_J);
+        wait([&] { return subject() != before; }, "and J still goes on");
+    }
 
     // ---- printing
     desktop.opened.clear();

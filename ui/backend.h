@@ -41,6 +41,7 @@ public:
     using QWebEngineUrlSchemeHandler::QWebEngineUrlSchemeHandler;
     void requestStarted(QWebEngineUrlRequestJob *job) override;
     QByteArray html;
+    QByteArray style; // added to our own page style
     bool remoteImages = false;
 };
 
@@ -107,7 +108,7 @@ public:
     Q_INVOKABLE void retry();
     // Each message view has its own page and its own say on images.
     Q_INVOKABLE void attachProfile(QObject *profile);
-    Q_INVOKABLE void fillPage(QObject *profile, const QString &html, bool images);
+    Q_INVOKABLE void fillPage(QObject *profile, const QString &html, bool images, const QString &style = {});
     Q_INVOKABLE QString when(double secs, bool full = false) const;
     // A coming time, said the short way: "8:00 am", "tomorrow, 8:00 am", "Monday, 8:00 am".
     Q_INVOKABLE QString soon(double secs) const;

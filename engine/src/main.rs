@@ -695,6 +695,7 @@ impl Hub {
             &me,
             &parts.join("\n\n---\n\n"),
             q["hint"].as_str().unwrap_or(""),
+            q["ticket"].as_i64().unwrap_or(0),
         )?;
         Ok(json!({"text": text, "model": model}))
     }
@@ -948,6 +949,10 @@ impl Hub {
             }
             "cancel_sign_in" => {
                 self.cancelled.store(q["attempt"].as_i64().unwrap_or(0), Ordering::SeqCst);
+                Ok(json!({}))
+            }
+            "cancel_assist" => {
+                ai::cancel(q["ticket"].as_i64().unwrap_or(0));
                 Ok(json!({}))
             }
             "microsoft_cancel" => {

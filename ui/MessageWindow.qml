@@ -80,6 +80,10 @@ QQC2.ApplicationWindow {
         {name: qsTr("Block sender"), keys: [], run: () => host.askBlock(reader.mail, questions)},
         {name: qsTr("Find in message"), keys: ["Ctrl+F"], run: () => reader.find()},
         {name: qsTr("Print"), keys: ["Ctrl+P"], run: () => reader.printMail()},
+        {name: qsTr("Scroll down"), keys: ["Space", "PgDown"], still: true, run: () => reader.scrollPage(1)},
+        {name: qsTr("Scroll up"), keys: ["Shift+Space", "PgUp"], still: true, run: () => reader.scrollPage(-1)},
+        {name: qsTr("Start of the message"), keys: ["Home"], still: true, run: () => reader.scrollTo(0)},
+        {name: qsTr("End of the message"), keys: ["End"], still: true, run: () => reader.scrollTo(-1)},
         {name: qsTr("Next message in conversation"), keys: ["N"], run: () => reader.stepPart(1)},
         {name: qsTr("Previous message in conversation"), keys: ["P"], run: () => reader.stepPart(-1)},
         {name: qsTr("Summarise with local AI"), keys: ["M"], run: () => reader.summarise()},
@@ -90,12 +94,14 @@ QQC2.ApplicationWindow {
         {name: qsTr("Close"), keys: ["Esc", "Ctrl+W"], run: () => close()}
     ]
     readonly property bool typing: commandBox.visible || questions.busy || reader.typing
+    // Space presses a button reached with Tab, and scrolls the message otherwise.
+    readonly property bool onControl: activeFocusItem instanceof QQC2.AbstractButton && activeFocusItem.visualFocus
     Instantiator {
         model: root.commands
         Shortcut {
             required property var modelData
             sequences: modelData.keys
-            enabled: !root.typing
+            enabled: !root.typing && !(modelData.still && root.onControl)
             onActivated: modelData.run()
         }
     }
@@ -138,6 +144,7 @@ QQC2.ApplicationWindow {
         pinned: parts.some(m => m.pinned)
         muted: parts.some(m => m.muted)
         inTrash: ["trash", "spam"].includes(root.role)
+        inSpam: root.role === "spam"
         account: root.host.ownerOf(mail)
     }
     CommandBox { id: commandBox; host: root }

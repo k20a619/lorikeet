@@ -1339,6 +1339,22 @@
         <translation>Vorherige Unterhaltung</translation>
     </message>
     <message>
+        <source>Scroll down</source>
+        <translation>Nach unten blättern</translation>
+    </message>
+    <message>
+        <source>Scroll up</source>
+        <translation>Nach oben blättern</translation>
+    </message>
+    <message>
+        <source>Start of the message</source>
+        <translation>Anfang der Nachricht</translation>
+    </message>
+    <message>
+        <source>End of the message</source>
+        <translation>Ende der Nachricht</translation>
+    </message>
+    <message>
         <source>Next message in conversation</source>
         <translation>Nächste Nachricht der Unterhaltung</translation>
     </message>
@@ -1830,6 +1846,22 @@
         <translation>Drucken</translation>
     </message>
     <message>
+        <source>Scroll down</source>
+        <translation>Nach unten blättern</translation>
+    </message>
+    <message>
+        <source>Scroll up</source>
+        <translation>Nach oben blättern</translation>
+    </message>
+    <message>
+        <source>Start of the message</source>
+        <translation>Anfang der Nachricht</translation>
+    </message>
+    <message>
+        <source>End of the message</source>
+        <translation>Ende der Nachricht</translation>
+    </message>
+    <message>
         <source>Next message in conversation</source>
         <translation>Nächste Nachricht der Unterhaltung</translation>
     </message>
@@ -1947,6 +1979,10 @@
         <translation>Noch einmal versuchen</translation>
     </message>
     <message>
+        <source>Opening the message…</source>
+        <translation>Nachricht wird geöffnet…</translation>
+    </message>
+    <message>
         <source>Reply</source>
         <translation>Antworten</translation>
     </message>
@@ -1965,6 +2001,10 @@
     <message>
         <source>Move to Inbox</source>
         <translation>In den Posteingang</translation>
+    </message>
+    <message>
+        <source>Not spam</source>
+        <translation>Kein Spam</translation>
     </message>
     <message>
         <source>Delete</source>
@@ -2059,10 +2099,6 @@
         <translation>Kopfzeilen anzeigen</translation>
     </message>
     <message>
-        <source>What should the reply say? Leave empty to let it decide</source>
-        <translation>Was soll die Antwort sagen? Leer lassen, um es der KI zu überlassen</translation>
-    </message>
-    <message>
         <source>Write</source>
         <translation>Schreiben</translation>
     </message>
@@ -2103,10 +2139,6 @@
         <translation>Mehr für %1</translation>
     </message>
     <message>
-        <source>Open or save</source>
-        <translation>Öffnen oder speichern</translation>
-    </message>
-    <message>
         <source>Save all</source>
         <translation>Alle speichern</translation>
     </message>
@@ -2135,6 +2167,38 @@
         <translation>Online-Bilder sind blockiert, damit der Absender nicht sieht, dass Sie dies geöffnet haben.</translation>
     </message>
     <message>
+        <source>What should the reply say? Leave empty and the local AI decides</source>
+        <translation>Was soll in der Antwort stehen? Bleibt das Feld leer, entscheidet die lokale KI</translation>
+    </message>
+    <message>
+        <source>What the reply should say</source>
+        <translation>Was in der Antwort stehen soll</translation>
+    </message>
+    <message>
+        <source>The local AI is writing a reply…</source>
+        <translation>Die lokale KI schreibt eine Antwort…</translation>
+    </message>
+    <message>
+        <source>The local AI is summarising…</source>
+        <translation>Die lokale KI fasst zusammen…</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Abbrechen</translation>
+    </message>
+    <message>
+        <source>Open or save (Down)</source>
+        <translation>Öffnen oder speichern (Pfeil nach unten)</translation>
+    </message>
+    <message>
+        <source>Show all %1 files</source>
+        <translation>Alle %1 Dateien anzeigen</translation>
+    </message>
+    <message>
+        <source>Close the summary</source>
+        <translation>Zusammenfassung schließen</translation>
+    </message>
+    <message>
         <source>Show images</source>
         <translation>Bilder anzeigen</translation>
     </message>
@@ -2145,6 +2209,10 @@
     <message>
         <source>Always show images from %1</source>
         <translation>Bilder von %1 immer anzeigen</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>Schließen</translation>
     </message>
     <message>
         <source>Opens %1, not %2</source>

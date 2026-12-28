@@ -461,6 +461,10 @@ QQC2.ApplicationWindow {
         {name: qsTr("Undo"), keys: ["Z", "Ctrl+Z"], run: () => toast.undo()},
         {name: qsTr("Next conversation"), keys: ["J", "Down"], run: () => step(1)},
         {name: qsTr("Previous conversation"), keys: ["K", "Up"], run: () => step(-1)},
+        {name: qsTr("Scroll down"), keys: ["Space", "PgDown"], still: true, run: () => reader.scrollPage(1)},
+        {name: qsTr("Scroll up"), keys: ["Shift+Space", "PgUp"], still: true, run: () => reader.scrollPage(-1)},
+        {name: qsTr("Start of the message"), keys: ["Home"], still: true, run: () => reader.scrollTo(0)},
+        {name: qsTr("End of the message"), keys: ["End"], still: true, run: () => reader.scrollTo(-1)},
         {name: qsTr("Next message in conversation"), keys: ["N"], run: () => reader.stepPart(1)},
         {name: qsTr("Previous message in conversation"), keys: ["P"], run: () => reader.stepPart(-1)},
         {name: qsTr("Select conversation"), keys: ["X"], run: () => pick(list.currentIndex)},
@@ -493,12 +497,14 @@ QQC2.ApplicationWindow {
     ]
     function goTo(folder) { search.clear(); Mail.showFolder(folder) }
     readonly property bool typing: search.activeFocus || signIn.visible || commandBox.visible || settings.visible || removal.visible || folderMenu.busy || rowMenu.visible || reader.typing
+    // Space presses a button reached with Tab, and scrolls the message otherwise.
+    readonly property bool onControl: activeFocusItem instanceof QQC2.AbstractButton && activeFocusItem.visualFocus && !list.activeFocus
     Instantiator {
         model: window.commands
         Shortcut {
             required property var modelData
             sequences: modelData.keys
-            enabled: !window.typing
+            enabled: !window.typing && !(modelData.still && window.onControl)
             onActivated: modelData.run()
         }
     }
@@ -1117,6 +1123,7 @@ QQC2.ApplicationWindow {
             pinned: window.openRow ? !!window.openRow.pinned : parts.some(m => m.pinned)
             muted: window.openRow ? !!window.openRow.muted : parts.some(m => m.muted)
             inTrash: ["trash", "spam"].includes(window.viewFolder?.role)
+            inSpam: window.viewFolder?.role === "spam"
             account: window.ownerOf(mail)
             QQC2.SplitView.fillWidth: true
             QQC2.SplitView.minimumWidth: 320
