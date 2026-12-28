@@ -1286,11 +1286,14 @@ def attachments(server):
     i.set_content("You're invited")
     i.add_alternative(ics, subtype="calendar", params={"method": "REQUEST"})
     append(box, i.as_bytes(policy=email.policy.SMTP))
-    box.create("Old mail")
+    box.create('"Old mail"')  # quoted here, because Python before 3.14 doesn't
     e = Engine("attachments")
     e.ok("save_settings", values={"undoSeconds": 0})
     assert "ok" in e.add(server, user, smtp=out.port)
-    e.until("live", lambda: e.state() == "live" and e.find("Files") and e.find("Invitation: Lunch") and any(f["name"] == "Old mail" for f in e.ok("folders")))
+    e.until("the account is live", lambda: e.state() == "live")
+    e.until("the message with files is listed", lambda: e.find("Files"))
+    e.until("the invitation is listed", lambda: e.find("Invitation: Lunch"))
+    e.until("the folder is listed", lambda: any(f["name"] == "Old mail" for f in e.ok("folders")))
     account, files = e.ok("state")["accounts"][0]["id"], e.find("Files")["id"]
     msg = e.ok("message", message=files)
     assert [w["kind"] for w in msg["warnings"]] == ["forged", "name"] and msg["falseLinks"][0]["opens"] == "evil.example", msg
