@@ -2095,12 +2095,16 @@
         <translation>%1 öffnen</translation>
     </message>
     <message>
+        <source>Preview %1</source>
+        <translation>Vorschau von %1</translation>
+    </message>
+    <message>
         <source>More for %1</source>
         <translation>Mehr für %1</translation>
     </message>
     <message>
-        <source>Preview or save</source>
-        <translation>Vorschau oder speichern</translation>
+        <source>Open or save</source>
+        <translation>Öffnen oder speichern</translation>
     </message>
     <message>
         <source>Save all</source>

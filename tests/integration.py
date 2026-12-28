@@ -1077,7 +1077,12 @@ def window_new(server):
     append(box, mail("Newest", "Last one in.", now), when=now)
     e.until("all of it", lambda: len(e.ok("list")) == 12)
     shots = Path(os.environ.get("LORIKEET_SHOTS", e.dir))
+    fake = WORK / "fake-bin"
+    fake.mkdir()
+    (fake / "xdg-open").write_text('#!/bin/sh\necho "$1" >> "$LORIKEET_OPENED"\n')
+    (fake / "xdg-open").chmod(0o755)
     env = dict(os.environ, LORIKEET_SOCKET=e.sock_path, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", LORIKEET_PART="new", LORIKEET_DOWNLOADS=str(saves),
+               PATH=f"{fake}:{os.environ['PATH']}", LORIKEET_OPENED=str(WORK / "opened"),
                QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu", QT_FORCE_STDERR_LOGGING="1", LORIKEET_SHOTS=str(shots), XDG_STATE_HOME=str(e.dir / "state"),
                DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent", LC_ALL="en_AU.UTF-8", TZ="Australia/Sydney")
     p = subprocess.run([ROOT / "ui/build-test/ui-test"], env=env, capture_output=True, text=True, timeout=110)

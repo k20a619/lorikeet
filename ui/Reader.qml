@@ -363,10 +363,10 @@ Rectangle {
                             width: Math.min(implicitWidth, root.width - Kirigami.Units.gridUnit * 5)
                             icon.name: "mail-attachment"
                             text: chip.modelData.name + "  " + Mail.size(chip.modelData.size)
-                            onClicked: tools.open(chip.modelData)
+                            onClicked: tools.canPreview(chip.modelData) ? tools.preview(chip.modelData) : tools.open(chip.modelData)
                             TapHandler { acceptedButtons: Qt.RightButton; onTapped: point => fileMenu.show(chip.modelData, parent, point.position) }
                             QQC2.ToolTip.visible: hovered
-                            QQC2.ToolTip.text: qsTr("Open %1").arg(chip.modelData.name)
+                            QQC2.ToolTip.text: (tools.canPreview(chip.modelData) ? qsTr("Preview %1") : qsTr("Open %1")).arg(chip.modelData.name)
                         }
                         QQC2.ToolButton {
                             height: fileButton.height
@@ -375,7 +375,7 @@ Rectangle {
                             text: qsTr("More for %1").arg(chip.modelData.name)
                             onClicked: fileMenu.show(chip.modelData, this, Qt.point(0, height))
                             QQC2.ToolTip.visible: hovered
-                            QQC2.ToolTip.text: qsTr("Preview or save")
+                            QQC2.ToolTip.text: qsTr("Open or save")
                         }
                     }
                 }

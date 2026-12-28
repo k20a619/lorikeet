@@ -467,7 +467,10 @@ bool Backend::sameLink(const QString &a, const QString &b) const {
     };
     return !b.isEmpty() && plain(a) == plain(b);
 }
-bool Backend::openFile(const QString &path) { return QDesktopServices::openUrl(QUrl::fromLocalFile(path)); }
+bool Backend::openFile(const QString &path) {
+    // Newer Qt hands files to a desktop service that asks which app to use, even when there is a default.
+    return QProcess::startDetached("xdg-open", {path}) || QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+}
 
 // ---- calendar times -------------------------------------------------------------------
 

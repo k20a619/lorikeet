@@ -28,13 +28,24 @@ static int newFeatures(Backend &mail) {
     const auto text = [&](const char *name) { auto *i = named(name); return i ? i->property("text").toString() : QString(); };
     const auto downloads = [] { return QDir(qEnvironmentVariable("LORIKEET_DOWNLOADS")).entryList(QDir::Files); };
 
+    // Files go to xdg-open, which the test replaces with a script that writes down what it was given.
+    const auto launched = [] {
+        QFile f(qEnvironmentVariable("LORIKEET_OPENED"));
+        return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts) : QStringList();
+    };
+
     // ---- attachments
     open("Files for you");
     const auto chip = [&](const char *f) { return seek(win->contentItem(), [&](QQuickItem *i) { return i->property("text").toString().startsWith(f) && i->inherits("QQuickAbstractButton"); }); };
     shot("new-files");
+    auto *looker = win->findChild<QObject *>("looker");
     click(chip("notes.txt"), "a file is listed");
-    wait([&] { return desktop.opened.size() == 1; }, "a click opens it");
-    QFile opened(desktop.opened[0]);
+    wait([&] { return looker->property("opened").toBool(); }, "a click previews it");
+    need(launched().isEmpty(), "without starting another app");
+    click(titled("Open"), "the preview offers to open it");
+    wait([&] { return launched().size() == 1; }, "in its usual app");
+    QTest::qWait(300);
+    QFile opened(launched()[0]);
     need(opened.open(QIODevice::ReadOnly) && opened.readAll().trimmed() == "remember the milk", "with what is in it");
     click(chip("setup.sh"), "a script is listed");
     auto *caution = win->findChild<QObject *>("caution");
@@ -42,9 +53,8 @@ static int newFeatures(Backend &mail) {
     shot("new-unsafe");
     QTest::keyClick(win, Qt::Key_Escape);
     QTest::qWait(300);
-    need(desktop.opened.size() == 1 && downloads().isEmpty(), "Escape leaves it alone");
+    need(launched().size() == 1 && downloads().isEmpty(), "Escape leaves it alone");
     QMetaObject::invokeMethod(win->findChild<QObject *>("mailTools"), "preview", Q_ARG(QVariant, QVariant::fromValue(QJsonObject{{"index", 1}, {"name", "sky.png"}})));
-    auto *looker = win->findChild<QObject *>("looker");
     wait([&] { return looker->property("opened").toBool(); }, "a picture can be previewed");
     QTest::qWait(900);
     const auto view = win->grabWindow();
@@ -71,7 +81,8 @@ static int newFeatures(Backend &mail) {
         }
         return false;
     };
-    look("bill #1.pdf");
+    click(chip("bill #1.pdf"), "a PDF is a click away");
+    wait([&] { return looker->property("opened").toBool(); }, "and is previewed too");
     wait([&] { return has(QColor(0, 153, 51)); }, "its first page is really shown");
     need(named("pdfView")->property("pages").toInt() == 3, "all its pages are there");
     shot("new-pdf");
@@ -135,8 +146,8 @@ static int newFeatures(Backend &mail) {
     desktop.opened.clear();
     open("Files for you");
     QTest::keyClick(win, Qt::Key_P, Qt::ControlModifier);
-    wait([&] { return !desktop.opened.isEmpty(); }, "Ctrl+P makes a page", 15000);
-    QFile pdf(desktop.opened[0]);
+    wait([&] { return launched().size() == 2; }, "Ctrl+P makes a page", 15000);
+    QFile pdf(launched()[1]);
     need(pdf.open(QIODevice::ReadOnly) && pdf.read(4) == "%PDF", "which is a PDF");
     pdf.close();
     QFile::copy(pdf.fileName(), qEnvironmentVariable("LORIKEET_SHOTS") + "/new-print.pdf");

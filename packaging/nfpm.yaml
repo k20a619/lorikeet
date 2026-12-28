@@ -54,6 +54,7 @@ overrides:
       - qt6-svg
       - qt6-webengine
       - xdg-user-dirs
+      - xdg-utils
   deb:
     depends:
       - ca-certificates
@@ -71,6 +72,7 @@ overrides:
       - qml6-module-qtwebengine
       - qt6-svg-plugins
       - xdg-user-dirs
+      - xdg-utils
   rpm:
     depends:
       - ca-certificates
@@ -82,3 +84,4 @@ overrides:
       - qt6-qtsvg
       - qt6-qtwebengine
       - xdg-user-dirs
+      - xdg-utils

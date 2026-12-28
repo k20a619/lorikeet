@@ -624,7 +624,7 @@ QQC2.ApplicationWindow {
                         radius: 5
                         color: Qt.alpha(Kirigami.Theme.textColor, cardHover.hovered ? 0.12 : 0.07)
                         HoverHandler { id: cardHover }
-                        TapHandler { onDoubleTapped: Qt.openUrlExternally("file://" + encodeURI(card.modelData)) }
+                        TapHandler { onDoubleTapped: Mail.openFile(card.modelData) }
                         QQC2.ToolTip.visible: cardHover.hovered
                         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                         QQC2.ToolTip.text: qsTr("%1. Double-click to open.").arg(info.name)
